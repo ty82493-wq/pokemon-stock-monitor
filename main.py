@@ -45,7 +45,8 @@ def inventory(msrp_only):
                 SELECT event_id AS Event,id AS ID, retailer AS Retailer,title AS Product,price AS Price,
                        currency AS Currency,quantity AS Quantity,
                        detected_at AS Detected,url AS URL
-                FROM restocks ORDER BY event_id DESC LIMIT 100
+                FROM restocks WHERE event_id NOT IN (SELECT event_id FROM private_feed_events)
+                ORDER BY event_id DESC LIMIT 100
             """)]
             usage = db.execute("""
                 SELECT COUNT(*),SUM(credits),COUNT(*)-COUNT(credits) FROM api_usage

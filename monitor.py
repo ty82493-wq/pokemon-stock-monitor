@@ -34,6 +34,14 @@ SEEDS = {
         "pokemon/perfect-order-booster-bundle": "Perfect Order Booster Bundle",
     },
     "gamenerdz": {
+        "pokemon-30th-celebration-booster-bundle": "Pokemon 30th Celebration Booster Bundle",
+        "pokemon-30th-celebration-elite-trainer-box": "Pokemon 30th Celebration Elite Trainer Box",
+        "pokemon-scarlet-violet-prismatic-evolutions-elite-trainer-box": "Pokemon Prismatic Evolutions Elite Trainer Box",
+        "pokemon-scarlet-violet-prismatic-evolutions-booster-bundle": "Pokemon Prismatic Evolutions Booster Bundle",
+        "pokemon-mega-evolution-phantasmal-flames-booster-bundle": "Pokemon Phantasmal Flames Booster Bundle",
+        "pokemon-mega-evolution-phantasmal-flames-elite-trainer-box": "Pokemon Phantasmal Flames Elite Trainer Box",
+        "pokemon-mega-evolution-perfect-order-booster-bundle": "Pokemon Perfect Order Booster Bundle",
+        "pokemon-mega-evolution-perfect-order-elite-trainer-box": "Pokemon Perfect Order Elite Trainer Box",
         "pokemon-mega-evolution-delta-reign-booster-box": "Pokemon Delta Reign Booster Box",
         "pokemon-mega-evolution-delta-reign-elite-trainer-box": "Pokemon Delta Reign Elite Trainer Box",
         "pokemon-mega-evolution-booster-bundle": "Pokemon Mega Evolution Booster Bundle",
@@ -50,6 +58,9 @@ CREATE TABLE IF NOT EXISTS products (
 CREATE TABLE IF NOT EXISTS restocks (
     event_id INTEGER PRIMARY KEY, retailer TEXT, id TEXT, title TEXT,
     url TEXT, price REAL, currency TEXT, quantity INTEGER, detected_at TEXT
+);
+CREATE TABLE IF NOT EXISTS private_feed_events (
+    provider_id TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE
 );
 CREATE TABLE IF NOT EXISTS api_usage (
     timestamp TEXT, retailer TEXT, operation TEXT, http_status INTEGER,
@@ -310,7 +321,6 @@ def poll(retailer, refresh):
                 status = item.get("status")
                 if status not in ("ok", "partial", "not_found", "unavailable"):
                     status = "missing"
-                statuses[status] += 1
                 price = object_or_empty(item.get("price"))
                 amount = number(price.get("amount")) if status in ("ok", "partial") else None
                 stock = object_or_empty(item.get("availability")).get("inStock")
@@ -326,6 +336,7 @@ def poll(retailer, refresh):
                     title = SEEDS[retailer][ident]
                     status = "ok"
                     direct_count += 1
+                statuses[status] += 1
                 verified += status == "ok" and (bool(item.get("title")) or ident in direct)
                 priced += amount is not None
                 stock_flags += stock is not None
@@ -412,7 +423,8 @@ def poll_smoke():
 
 
 def poll_pokemon_center():
-    from pokemon_center import PRODUCTS, check
+    from pokemon_center import PRODUCTS, check, feed_alerts
+    from msrp import compare
 
     retailer = "pokemoncenter"
     observed = []
@@ -440,6 +452,30 @@ def poll_pokemon_center():
         db.execute("INSERT OR REPLACE INTO retailer_checks VALUES (?,?,?,?,?,?)",
                    (retailer, checked, len(observed), len(PRODUCTS), verified, error))
     logging.info("pokemoncenter checked=%d verified=%d %s", len(observed), verified, error)
+
+    key = os.getenv("BUJUS_API_KEY")
+    if not key:
+        return
+    try:
+        alerts = feed_alerts(key)
+    except (requests.RequestException, ValueError):
+        logging.warning("Pokémon Center private feed request failed")
+        return
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        added = 0
+        for alert in alerts:
+            event_id, title, url, price, detected = alert
+            if not sealed_category(title, "pokemon") or compare(title, price, "USD")["Price check"] != "At or below MSRP":
+                continue
+            if db.execute("SELECT 1 FROM private_feed_events WHERE provider_id=?", (event_id,)).fetchone():
+                continue
+            row = db.execute("""INSERT INTO restocks
+                (retailer,id,title,url,price,currency,quantity,detected_at)
+                VALUES (?,?,?,?,?,'USD',NULL,?)""", (retailer, event_id, title, url, price, detected))
+            db.execute("INSERT INTO private_feed_events VALUES (?,?)", (event_id, row.lastrowid))
+            added += 1
+    logging.info("pokemoncenter private feed alerts=%d qualifying_new=%d", len(alerts), added)
 
 
 def run():
