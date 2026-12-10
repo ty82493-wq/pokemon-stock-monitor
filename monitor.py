@@ -1,3 +1,6 @@
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+
 import logging
 import os
 import re
@@ -20,6 +23,18 @@ CATEGORIES = {
 }
 QUERIES = ("Pokemon booster box", "Pokemon elite trainer box",
            "Pokemon booster bundle", "Pokemon premium collection")
+FORGE = "https://forgeandfiregaming.com"
+SEEDS = {
+    "forgeandfiregaming": {
+        "pokemon/delta-reign-booster-box": "Delta Reign Booster Box",
+        "pokemon/delta-reign-booster-bundle": "Delta Reign Booster Bundle",
+        "pokemon/perfect-order-booster-bundle": "Perfect Order Booster Bundle",
+    },
+    "gamenerdz": {
+        "pokemon-mega-evolution-booster-bundle": "Pokemon Mega Evolution Booster Bundle",
+        "pokemon-mega-evolution-delta-reign-booster-bundle": "Pokemon Delta Reign Booster Bundle",
+    },
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS products (
     retailer TEXT, id TEXT, title TEXT, category TEXT, url TEXT,
@@ -99,7 +114,14 @@ def api(retailer, operation, path, *, params=None, body=None):
         credits = number(response.headers.get("X-Scrapely-Credits"))
         balance = number(response.headers.get("X-Scrapely-Balance"))
         if status != 200:
-            raise ApiError(f"{operation} HTTP {status}")
+            try:
+                error = object_or_empty(response.json().get("error"))
+                code = error.get("code")
+            except (ValueError, AttributeError):
+                code = None
+            if not isinstance(code, str) or not re.fullmatch(r"[A-Z_]{3,40}", code):
+                code = ""
+            raise ApiError(f"{operation} HTTP {status} {code}".strip())
         payload = response.json()
         if not isinstance(payload, dict):
             raise ApiError(f"{operation}: unexpected response")
@@ -126,26 +148,75 @@ def results(payload):
     return items, data.get("next_page", payload.get("next_page"))
 
 
-def discover(retailer, found):
+def discover(retailer, found, errors):
     pages = 0
     # Bound each query to control runtime and provider spend.
     page_limit = 1 if retailer == PLATFORMS[0] else 5
     for query in QUERIES:
         page = 1
         for _ in range(page_limit):
-            payload = api(retailer, "search", f"/structured/{retailer}/search",
-                          params={"query": query, **({"page": page} if page_limit > 1 else {})})
-            items, next_page = results(payload)
+            try:
+                payload = api(retailer, "search", f"/structured/{retailer}/search",
+                              params={"query": query, **({"page": page} if page_limit > 1 else {})})
+                items, next_page = results(payload)
+            except ApiError as exc:
+                errors.append(str(exc))
+                break
             pages += 1
             for item in items:
                 title = item.get("title") or ""
                 ident = item.get("id")
-                if ident and sealed_category(title):
+                if ident and sealed_category(title, f"{ident} {item.get('brand', '')}"):
                     found[str(ident)] = (title, item.get("url"))
             if type(next_page) is not int or not page < next_page <= 100:
                 break
             page = next_page
     return pages
+
+
+class CatalogLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self.links.append(href)
+
+
+def discover_forge_catalog(found):
+    url = FORGE + "/pkmn/"
+    visited = set()
+    for _ in range(5):
+        visited.add(url)
+        try:
+            response = requests.get(url, timeout=(8, 15), allow_redirects=False)
+            if response.status_code != 200:
+                raise ApiError(f"Forge storefront HTTP {response.status_code}")
+        except requests.RequestException:
+            raise ApiError("Forge storefront connection failed") from None
+        parser = CatalogLinks()
+        parser.feed(response.text)
+        next_url = None
+        for link in parser.links:
+            link = urljoin(FORGE, link)
+            target = urlsplit(link)
+            if target.scheme != "https" or target.netloc != "forgeandfiregaming.com":
+                continue
+            path = target.path.strip("/")
+            if path == "pkmn" and target.query.startswith("after=") and link not in visited:
+                next_url = link
+            if not re.fullmatch(r"pokemon/[a-z0-9-]+", path):
+                continue
+            title = path.split("/", 1)[1].replace("-", " ")
+            if sealed_category(title, "pokemon"):
+                found.setdefault(path, (title.title(), FORGE + "/" + path + "/"))
+        if not next_url:
+            break
+        url = next_url
+    return len(visited)
 
 
 def product_lookup(retailer, ids):
@@ -182,10 +253,15 @@ def poll(retailer, refresh):
     pages = verified = priced = stock_flags = quantities = 0
     errors = []
     if refresh or not found:
-        try:
-            pages = discover(retailer, found)
-        except ApiError as exc:
-            errors.append(str(exc))
+        pages = discover(retailer, found, errors)
+        if retailer == PLATFORMS[0]:
+            try:
+                pages += discover_forge_catalog(found)
+            except ApiError as exc:
+                errors.append(str(exc))
+    for ident, title in SEEDS.get(retailer, {}).items():
+        domain = FORGE if retailer == PLATFORMS[0] else "https://www.gamenerdz.com"
+        found.setdefault(ident, (title, f"{domain}/{ident}"))
     ids = list(found)
     for start in range(0, len(ids), 20):
         batch = ids[start:start + 20]
@@ -199,7 +275,7 @@ def poll(retailer, refresh):
                 item = items.get(ident, {})
                 search_title, search_url = found[ident]
                 title = item.get("title") or search_title
-                category = sealed_category(title)
+                category = sealed_category(title, f"{ident} {search_title}")
                 if not category:
                     continue
                 status = item.get("status") or "missing"
@@ -231,6 +307,11 @@ def run():
     with database() as db:
         logging.info("Inventory storage opened; existing products=%s",
                      db.execute("SELECT COUNT(*) FROM products").fetchone()[0])
+    try:
+        api("account", "authentication", "/account")
+        logging.info("Scrapely account authentication HTTP 200")
+    except ApiError as exc:
+        logging.warning("Scrapely account check: %s", exc)
     interval = max(60, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "300")))
     cycle = 0
     while True:
