@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from flask import Flask, abort, request, send_from_directory
+from py_vapid import Vapid, VapidException
 from pywebpush import WebPushException, webpush
 from waitress import serve
 
@@ -42,8 +43,11 @@ def load_key():
 
 
 def send(subscription, payload):
+    signer = Vapid.from_file(str(KEY_PATH))
+    # RFC 8292 allows the HTTPS service URL as the VAPID contact.
+    signer.conf["no-strict"] = True
     webpush(subscription_info=subscription, data=json.dumps(payload), ttl=600, timeout=10,
-            vapid_private_key=str(KEY_PATH),
+            vapid_private_key=signer,
             vapid_claims={"sub": "https://inventory-dashboard-production-84f8c7b1.up.railway.app/alerts/"})
 
 
@@ -118,7 +122,8 @@ def test():
             abort(429)
     try:
         send(sub, {"id": "test", "title": "Pokémon Stock Monitor", "body": "Test alert. Your device can receive restocks.", "url": "/"})
-    except (WebPushException, ValueError, OSError):
+    except (WebPushException, VapidException, ValueError, OSError) as exc:
+        logging.warning("Test push failed: %s", type(exc).__name__)
         abort(502)
     return {"ok": True}
 
