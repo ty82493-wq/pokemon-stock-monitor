@@ -1,51 +1,75 @@
-import os, time
+import datetime
 import requests
 import streamlit as st
 
 st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout="wide")
 st.title("Pokémon Stock Monitor")
-st.caption("Experimental public catalog lookup. Listings and stock are NOT verified live inventory.")
+st.caption("Retailer-reported product availability, not a guaranteed checkout or local-store inventory confirmation.")
 
 STORES = {
     "Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com",
     "Forge and Fire Gaming": "https://forgeandfiregaming.com",
     "GameNerdz": "https://www.gamenerdz.com",
 }
-st.write("Amazon and Walmart integrations are not connected yet.")
+KEYWORDS = ("pokemon", "pokémon", "booster", "elite trainer", "prismatic", "surging sparks", "151")
+st.info("Amazon and Walmart do not have authorized inventory integrations connected. Their availability is not checked here.")
+st.caption("Public Shopify catalog endpoints may be disabled or unsupported by some retailers. An inaccessible catalog means UNKNOWN, not sold out.")
 
 @st.cache_data(ttl=300, show_spinner=False)
-def check_catalog(base):
-    url = base.rstrip("/") + "/products.json?limit=30"
+def check_store(base):
+    url = base.rstrip("/") + "/products.json?limit=250"
+    checked = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     try:
-        r = requests.get(url, timeout=9, headers={"User-Agent":"Mozilla/5.0 PokemonStockMonitor/0.2"})
-        r.raise_for_status()
-        data = r.json()
-        products = data.get("products", [])
+        response = requests.get(url, timeout=12, headers={"User-Agent": "PokemonStockMonitor/0.3 (catalog availability check)", "Accept": "application/json"})
+        response.raise_for_status()
+        products = response.json().get("products")
         if not isinstance(products, list):
-            return [], "Catalog response format not supported"
-        items = []
-        for p in products:
-            title = str(p.get("title", ""))
-            if any(k in title.lower() for k in ("pokemon", "pokémon", "booster", "elite trainer", "prismatic")):
-                handle = p.get("handle")
-                items.append({"title":title, "url":base.rstrip("/") + "/products/" + str(handle) if handle else base})
-        return items, None
-    except Exception:
-        return [], "Catalog inaccessible or unsupported; no inventory conclusion possible"
+            return [], "Unsupported catalog response", checked
+        rows = []
+        for product in products:
+            title = str(product.get("title") or "")
+            if not any(term in title.lower() for term in KEYWORDS):
+                continue
+            variants = product.get("variants")
+            if not isinstance(variants, list) or not variants:
+                continue
+            for variant in variants:
+                available = variant.get("available")
+                if available is True:
+                    status = "Retailer reports available"
+                elif available is False:
+                    status = "Retailer reports unavailable"
+                else:
+                    status = "Unknown"
+                price = variant.get("price")
+                name = title
+                variant_title = variant.get("title")
+                if variant_title and variant_title != "Default Title":
+                    name += " — " + str(variant_title)
+                handle = product.get("handle")
+                link = base.rstrip("/") + "/products/" + str(handle) if handle else base
+                rows.append({"Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
+        return rows, None, checked
+    except (requests.RequestException, ValueError, TypeError):
+        return [], "Catalog unavailable or unsupported; stock unknown", checked
 
-if st.button("Refresh catalog checks"):
+if st.button("Refresh retailer checks"):
     st.cache_data.clear()
 
+only_available = st.checkbox("Show retailer-reported available only", value=False)
 for name, base in STORES.items():
     st.subheader(name)
-    items, error = check_catalog(base)
+    rows, error, checked = check_store(base)
+    st.caption("Last checked: " + checked)
     if error:
         st.warning(error)
-    elif not items:
-        st.info("No matching products found in the first 30 catalog items; stock unknown.")
+        continue
+    filtered = [row for row in rows if not only_available or row["Status"] == "Retailer reports available"]
+    if not rows:
+        st.info("No matching Pokémon products in the first 250 catalog entries; inventory unknown.")
+    elif not filtered:
+        st.info("No retailer-reported available matches in the checked catalog.")
     else:
-        st.info("Catalog entries only. Availability and price are unverified.")
-        for item in items:
-            st.markdown(f"- [{item['title']}]({item['url']})")
+        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Product URL": st.column_config.LinkColumn("Product link")})
 st.divider()
-st.caption("For confirmed stock alerts, integrate authorized retailer inventory APIs or validate individual product pages.")
+st.caption("Availability is based on public product variant fields at check time and can change before checkout. A listing alone is not proof of stock. No automated purchase or stock alert is enabled.")
