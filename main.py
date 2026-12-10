@@ -1,158 +1,79 @@
-import os
 import datetime
 import json
 import re
+import sqlite3
+
 import requests
 import streamlit as st
 
+from monitor import CATEGORIES as SEALED_TYPES, database, sealed_category
+
+STORES = {"Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com"}
+
 st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout="wide")
 st.title("Pokémon Stock Monitor")
-st.caption("Retailer-reported product availability, not a guaranteed checkout or local-store inventory confirmation.")
+st.caption("Retailer-reported online inventory · Pokémon Center paused")
 
-with st.expander("Scrapely connection test"):
-    if st.button("Test API connection (free)"):
-        key = os.environ.get("SCRAPELY_API_KEY")
-        if not key:
-            st.warning("API key not configured.")
-        else:
-            try:
-                result = requests.get("https://api.scrapelyserp.com/v1/account", headers={"Authorization": "Bearer " + key}, timeout=20, allow_redirects=False)
-                if result.status_code == 200:
-                    st.success("Scrapely authentication successful.")
-                else:
-                    st.warning("Scrapely returned HTTP " + str(result.status_code))
-            except requests.RequestException:
-                st.warning("Connection failed.")
-    if st.button("List supported retailer platforms (free)"):
-        try:
-            result = requests.get("https://api.scrapelyserp.com/v1/platforms", timeout=20)
-            result.raise_for_status()
-            st.json(result.json())
-        except (requests.RequestException, ValueError):
-            st.warning("Platform lookup failed.")
+@st.fragment(run_every="30s")
+def inventory():
+    try:
+        with database() as db:
+            checks = [dict(row) for row in db.execute("SELECT * FROM retailer_checks")]
+            products = [dict(row) for row in db.execute("""
+                SELECT retailer AS Retailer,title AS Product,category AS Category,
+                       price AS Price,currency AS Currency,
+                       CASE WHEN julianday('now')-julianday(checked_at) > 30.0/1440
+                            THEN 'Stale'
+                            WHEN stock=1 THEN 'In stock'
+                            WHEN stock=0 THEN 'Out of stock'
+                            ELSE 'Unknown' END AS Availability,
+                       quantity AS Quantity,checked_at AS Checked,status AS 'API status',url AS URL
+                FROM products WHERE status!='not_found' ORDER BY retailer,title
+            """)]
+            restocks = [dict(row) for row in db.execute("""
+                SELECT retailer AS Retailer,title AS Product,price AS Price,
+                       currency AS Currency,quantity AS Quantity,
+                       detected_at AS Detected,url AS URL
+                FROM restocks ORDER BY event_id DESC LIMIT 100
+            """)]
+            usage = db.execute("""
+                SELECT COUNT(*),SUM(credits),COUNT(*)-COUNT(credits) FROM api_usage
+            """).fetchone()
+            balance = db.execute("""
+                SELECT balance FROM api_usage WHERE balance IS NOT NULL
+                ORDER BY rowid DESC LIMIT 1
+            """).fetchone()
+    except (RuntimeError, sqlite3.Error):
+        st.warning("Inventory storage is unavailable.")
+        return
 
-STORES = {
-    "Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com",
-}
-SEALED_TYPES = {
-    "Booster boxes": ("booster box", "booster display", "36 pack", "36-pack"),
-    "Elite Trainer Boxes": ("elite trainer box", "etb"),
-    "Collection / premium boxes": ("collection box", "premium collection", "ultra premium collection", "ultra-premium collection", "upc", "ex box", "v box"),
-    "Booster bundles": ("booster bundle",),
-    "Specialty boxes": ("mini tin display", "tin display", "build & battle box", "build and battle box", "anniversary", "celebration", "collector chest", "collection", "figure collection", "poster collection", "tech sticker collection", "surprise box", "battle stadium"),
-}
-EXCLUSIONS = ("single card", "singles", "graded", "psa ", "cgc ", "bgs ", "card sleeve", "toploader", "binder", "deck box", "empty box", "mystery box", "booster pack", "loose pack", "blister pack")
-def sealed_category(title):
-    lower = title.lower()
-    if any(word in lower for word in EXCLUSIONS if word != "booster pack"):
-        return None
-    for category, patterns in SEALED_TYPES.items():
-        if any(pattern in lower for pattern in patterns):
-            return category
-    return None
-
-st.subheader("Background inventory monitor")
-import threading
-import time
-@st.cache_resource
-def monitor_state():
-    state = {"rows": [], "errors": [], "updated": None, "credits": 0.0, "restocks": []}
-    def worker():
-        previous = {}
-        while True:
-            rows, errors = [], []
-            key = os.environ.get("SCRAPELY_API_KEY")
-            if key:
-                for retailer in ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target"):
-                    try:
-                        response = requests.get("https://api.scrapelyserp.com/v1/structured/" + retailer + "/search", headers={"Authorization": "Bearer " + key}, params={"query": "Pokemon booster box elite trainer box", "page": 1}, timeout=30, allow_redirects=False)
-                        response.raise_for_status()
-                        payload = response.json()
-                        state["credits"] += float(payload.get("credits", 0))
-                        for item in payload.get("data", {}).get("results", payload.get("results", [])):
-                            title = str(item.get("title") or "")
-                            category = sealed_category(title)
-                            if not category or not re.search(r"pok[eé]mon", title, re.I):
-                                continue
-                            ident = (retailer, item.get("id"))
-                            stock = item.get("in_stock", item.get("inStock"))
-                            row = {"Retailer": retailer, "Product": title, "Price": item.get("price"), "Stock": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
-                            rows.append(row)
-                            if previous.get(ident) is False and stock is True:
-                                state["restocks"] = ([row] + state["restocks"])[:100]
-                            if isinstance(stock, bool):
-                                previous[ident] = stock
-                    except Exception as exc:
-                        errors.append(retailer + ": " + type(exc).__name__)
-            else:
-                errors.append("API key missing")
-            state.update(rows=rows, errors=errors, updated=datetime.datetime.now(datetime.timezone.utc).isoformat())
-            time.sleep(300)
-    threading.Thread(target=worker, daemon=True).start()
-    return state
-if os.environ.get("ENABLE_BACKGROUND_MONITOR") == "1":
-    state = monitor_state()
-    st.caption("Five-minute search polling; starts when dashboard is first opened. Last completed: " + str(state["updated"]))
-    st.caption("Credits used this process: " + str(state["credits"]))
-    st.dataframe(state["rows"], hide_index=True)
-    for error in state["errors"]:
-        st.warning(error)
-    st.write("Detected restocks (since process started)")
-    st.dataframe(state["restocks"], hide_index=True)
-else:
-    st.info("Background monitoring disabled.")
-st.subheader("Discover sealed Pokémon products")
-@st.cache_data(ttl=300, show_spinner=False)
-def discover_products(platform, query):
-    response = requests.get("https://api.scrapelyserp.com/v1/structured/" + platform + "/search", headers={"Authorization": "Bearer " + os.environ["SCRAPELY_API_KEY"]}, params={"query": query, "page": 1}, timeout=30, allow_redirects=False)
-    response.raise_for_status()
-    payload = response.json()
-    return payload.get("data", {}).get("results", payload.get("results", []))
-if st.button("Discover products across all five Scrapely retailers (uses credits)"):
-    if not os.environ.get("SCRAPELY_API_KEY"):
-        st.warning("API key missing.")
+    st.subheader("Live inventory")
+    available = st.checkbox("In stock only")
+    selected = st.multiselect("Scrapely retailers", sorted({row["Retailer"] for row in products}))
+    shown = [row for row in products if (not available or row["Availability"] == "In stock")
+             and (not selected or row["Retailer"] in selected)]
+    links = {"URL": st.column_config.LinkColumn("Product link")}
+    if shown:
+        st.dataframe(shown, hide_index=True, column_config=links)
     else:
-        for retailer in ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target"):
-            found = {}
-            try:
-                for query in ("Pokemon booster box", "Pokemon elite trainer box", "Pokemon booster bundle", "Pokemon premium collection"):
-                    for item in discover_products(retailer, query):
-                        title = str(item.get("title") or "")
-                        category = sealed_category(title)
-                        if category and re.search(r"pok[eé]mon", title, re.I):
-                            stock = item.get("in_stock")
-                            found[item.get("id")] = {"Retailer": retailer, "ID": item.get("id"), "Product": title, "Category": category, "Price": item.get("price"), "Search availability": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
-                st.dataframe(list(found.values()), hide_index=True, column_config={"URL": st.column_config.LinkColumn("Product")})
-            except (requests.RequestException, ValueError, TypeError):
-                st.warning(retailer + ": discovery failed; stock unknown.")
-st.caption("Discovery searches one page per query. Search results are not checkout-confirmed. Forge and Fire returns up to 12 matches per query; GameNerdz supports pagination.")
-st.subheader("Scrapely product checks")
-platform = st.selectbox("Retailer", ["forgeandfiregaming", "gamenerdz", "walmart", "target", "amazon"])
-ids_text = st.text_area("Product IDs or retailer paths (one per line)", help="Forge and Fire: product URL path; Amazon: ASIN; Walmart: item ID; Target: TCIN. Use the retailer's product identifier.")
-if st.button("Check inventory via Scrapely (uses credits)"):
-    ids = list(dict.fromkeys(x.strip() for x in ids_text.splitlines() if x.strip()))
-    key = os.environ.get("SCRAPELY_API_KEY")
-    if not key or not ids or len(ids) > 10:
-        st.warning("Configure the API key and enter 1–10 product identifiers.")
+        st.info("No inventory matches yet.")
+
+    st.subheader("Restock notifications")
+    count = len(restocks)
+    if count:
+        st.dataframe(restocks, hide_index=True, column_config=links)
     else:
-        try:
-            response = requests.post("https://api.scrapelyserp.com/v1/products", headers={"Authorization": "Bearer " + key}, json={"platform": platform, "marketplace": "us", "ids": ids, **({"tier": "lite"} if platform == "amazon" else {})}, timeout=120, allow_redirects=False)
-            if response.status_code != 200:
-                st.warning("Scrapely HTTP " + str(response.status_code))
-            else:
-                data = response.json()
-                rows = []
-                for item in data.get("results", []):
-                    price = item.get("price") or {}
-                    availability = item.get("availability") or {}
-                    stock = availability.get("inStock") if item.get("status") == "ok" else None
-                    rows.append({"ID": item.get("id"), "Product": item.get("title"), "Price": price.get("amount"), "Stock": "In stock" if stock is True else "Out of stock" if stock is False else "Unknown", "Availability detail": availability.get("message"), "API status": item.get("status"), "Fetched at": item.get("fetchedAt")})
-                st.dataframe(rows, hide_index=True)
-                st.caption("Credits reported: " + str(data.get("credits", "unknown")))
-        except (requests.RequestException, ValueError, TypeError):
-            st.warning("API request failed; inventory unknown.")
-st.caption("Manual product lookup only; no automatic polling. Pokémon Center paused.")
-st.caption("Public Shopify catalog endpoints may be disabled or unsupported. Catalog availability alone is not verified stock. Use the product-page check below for a fresh second signal.")
+        st.info("No restocks detected yet. Alerts appear here after a verified out-of-stock item becomes available.")
+
+    with st.expander("Monitor status and API credits", expanded=not bool(products)):
+        st.dataframe(checks, hide_index=True)
+        st.write(f"API requests **{usage[0]}** · Reported credits **{usage[1] or 0:.9g}** · "
+                 f"Requests with no credit figure **{usage[2]}**")
+        if balance:
+            st.write(f"Latest reported remaining balance **{balance[0]:.9g} credits**")
+
+
+inventory()
 
 @st.cache_data(ttl=300, show_spinner=False)
 def check_store(base):
@@ -174,7 +95,7 @@ def check_store(base):
         rows = []
         for product in products:
             title = str(product.get("title") or "")
-            category = sealed_category(title)
+            category = sealed_category(title, str(product.get("tags", "")))
             if not category or not re.search(r"pok[eé]mon", title + " " + str(product.get("tags", "")), re.I):
                 continue
             variants = product.get("variants")
@@ -268,4 +189,4 @@ if st.button("Check product page now"):
         except requests.RequestException:
             st.warning("Product page check failed; stock UNKNOWN.")
 st.divider()
-st.caption("Availability is based on public product variant fields at check time and can change before checkout. A listing alone is not proof of stock. No automated purchase or stock alert is enabled.")
+st.caption("Availability is based on public product variant fields at check time and can change before checkout. A listing alone is not proof of stock. Restock notifications appear in the dashboard.")

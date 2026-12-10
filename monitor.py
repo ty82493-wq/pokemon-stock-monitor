@@ -1,0 +1,248 @@
+import logging
+import os
+import re
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+API = "https://api.scrapelyserp.com/v1"
+PLATFORMS = ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target")
+CATEGORIES = {
+    "Booster boxes": r"booster (?:box|display)|36[ -]pack",
+    "Elite Trainer Boxes": r"elite trainer box|\betb\b",
+    "Booster bundles": r"booster bundle",
+    "Collection / premium boxes": r"collection box|premium collection|\bupc\b|\b(?:ex|v) box\b",
+    "Specialty boxes": r"tin display|build (?:&|and) battle box|collector chest|poster collection|figure collection|tech sticker collection|surprise box|battle stadium",
+}
+QUERIES = ("Pokemon booster box", "Pokemon elite trainer box",
+           "Pokemon booster bundle", "Pokemon premium collection")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS products (
+    retailer TEXT, id TEXT, title TEXT, category TEXT, url TEXT,
+    price REAL, currency TEXT, stock INTEGER, quantity INTEGER,
+    checked_at TEXT, status TEXT, last_known_stock INTEGER,
+    PRIMARY KEY(retailer, id)
+);
+CREATE TABLE IF NOT EXISTS restocks (
+    event_id INTEGER PRIMARY KEY, retailer TEXT, id TEXT, title TEXT,
+    url TEXT, price REAL, currency TEXT, quantity INTEGER, detected_at TEXT
+);
+CREATE TABLE IF NOT EXISTS api_usage (
+    timestamp TEXT, retailer TEXT, operation TEXT, http_status INTEGER,
+    credits REAL, balance REAL
+);
+CREATE TABLE IF NOT EXISTS retailer_checks (
+    retailer TEXT PRIMARY KEY, checked_at TEXT, pages INTEGER,
+    discovered INTEGER, verified INTEGER, error TEXT
+);
+"""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def database():
+    mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")
+    path = Path(mount or ".") / "inventory.sqlite3"
+    if os.environ.get("RAILWAY_ENVIRONMENT_ID") and not mount:
+        raise RuntimeError("Railway inventory volume is missing")
+    db = sqlite3.connect(path, timeout=15)
+    db.row_factory = sqlite3.Row
+    try:
+        db.executescript(SCHEMA)
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def sealed_category(title, context=""):
+    if not re.search(r"pok[eé]mon", title + " " + context, re.I):
+        return None
+    if re.search(r"single card|\bsingles\b|\bgraded\b|\b(?:psa|cgc|bgs)\s+\d|"
+                 r"card sleeve|toploader|binder|deck box|empty|mystery box|"
+                 r"loose pack|blister|\bproxy\b|digital code", title, re.I):
+        return None
+    return next((name for name, pattern in CATEGORIES.items()
+                 if re.search(pattern, title, re.I)), None)
+
+
+def number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class ApiError(Exception):
+    pass
+
+
+def api(retailer, operation, path, *, params=None, body=None):
+    key = os.environ.get("SCRAPELY_API_KEY")
+    if not key:
+        raise ApiError("SCRAPELY_API_KEY missing")
+    status = None
+    credits = balance = None
+    try:
+        response = requests.request("POST" if body else "GET", API + path,
+                                    headers={"Authorization": "Bearer " + key},
+                                    params=params, json=body, timeout=(8, 45),
+                                    allow_redirects=False)
+        status = response.status_code
+        credits = number(response.headers.get("X-Scrapely-Credits"))
+        balance = number(response.headers.get("X-Scrapely-Balance"))
+        if status != 200:
+            raise ApiError(f"{operation} HTTP {status}")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ApiError(f"{operation}: unexpected response")
+        if credits is None:
+            credits = number(payload.get("credits"))
+        return payload
+    except (requests.RequestException, ValueError) as exc:
+        raise ApiError(f"{operation}: {type(exc).__name__}") from None
+    finally:
+        with database() as db:
+            db.execute("INSERT INTO api_usage VALUES (?, ?, ?, ?, ?, ?)",
+                       (now(), retailer, operation, status, credits, balance))
+
+
+def object_or_empty(value):
+    return value if isinstance(value, dict) else {}
+
+
+def results(payload):
+    data = object_or_empty(payload.get("data"))
+    items = data.get("results", payload.get("results"))
+    if not isinstance(items, list):
+        raise ApiError("Missing product results list")
+    return items, data.get("next_page", payload.get("next_page"))
+
+
+def discover(retailer, found):
+    pages = 0
+    # Bound each query to control runtime and provider spend.
+    page_limit = 1 if retailer == PLATFORMS[0] else 5
+    for query in QUERIES:
+        page = 1
+        for _ in range(page_limit):
+            payload = api(retailer, "search", f"/structured/{retailer}/search",
+                          params={"query": query, **({"page": page} if page_limit > 1 else {})})
+            items, next_page = results(payload)
+            pages += 1
+            for item in items:
+                title = item.get("title") or ""
+                ident = item.get("id")
+                if ident and sealed_category(title):
+                    found[str(ident)] = (title, item.get("url"))
+            if type(next_page) is not int or not page < next_page <= 100:
+                break
+            page = next_page
+    return pages
+
+
+def product_lookup(retailer, ids):
+    payload = api(retailer, "products", "/products",
+                  body={"platform": retailer, "marketplace": "us", "ids": ids,
+                        **({"tier": "lite"} if retailer == "amazon" else {})})
+    return results(payload)[0]
+
+
+def record(db, retailer, ident, title, category, url, price, currency,
+           stock, quantity, status, checked_at):
+    previous = db.execute("SELECT last_known_stock FROM products WHERE retailer=? AND id=?",
+                          (retailer, ident)).fetchone()
+    last = previous[0] if previous else None
+    if stock is True and last == 0:
+        db.execute("""INSERT INTO restocks
+                      (retailer,id,title,url,price,currency,quantity,detected_at)
+                      VALUES (?,?,?,?,?,?,?,?)""",
+                   (retailer, ident, title, url, price, currency, quantity, checked_at))
+    db.execute("""INSERT INTO products VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(retailer,id) DO UPDATE SET title=excluded.title,
+                  category=excluded.category,url=excluded.url,price=excluded.price,
+                  currency=excluded.currency,stock=excluded.stock,quantity=excluded.quantity,
+                  checked_at=excluded.checked_at,status=excluded.status,
+                  last_known_stock=excluded.last_known_stock""",
+               (retailer, ident, title, category, url, price, currency, stock,
+                quantity, checked_at, status, last if stock is None else stock))
+
+
+def poll(retailer, refresh):
+    with database() as db:
+        found = {row["id"]: (row["title"], row["url"]) for row in db.execute(
+            "SELECT id,title,url FROM products WHERE retailer=? AND status!='not_found'", (retailer,))}
+    pages = verified = priced = stock_flags = quantities = 0
+    errors = []
+    if refresh or not found:
+        try:
+            pages = discover(retailer, found)
+        except ApiError as exc:
+            errors.append(str(exc))
+    ids = list(found)
+    for start in range(0, len(ids), 20):
+        batch = ids[start:start + 20]
+        try:
+            items = {str(item.get("id")): item for item in product_lookup(retailer, batch)}
+        except ApiError as exc:
+            errors.append(str(exc))
+            break
+        with database() as db:
+            for ident in batch:
+                item = items.get(ident, {})
+                search_title, search_url = found[ident]
+                title = item.get("title") or search_title
+                category = sealed_category(title)
+                if not category:
+                    continue
+                status = item.get("status") or "missing"
+                price = object_or_empty(item.get("price"))
+                amount = number(price.get("amount")) if status in ("ok", "partial") else None
+                stock = object_or_empty(item.get("availability")).get("inStock")
+                stock = stock if type(stock) is bool and status == "ok" else None
+                quantity = object_or_empty(item.get(retailer)).get("stockLevel")
+                if type(quantity) is not int or quantity < 0 or status != "ok":
+                    quantity = None
+                verified += status == "ok" and bool(item.get("title"))
+                priced += amount is not None
+                stock_flags += stock is not None
+                quantities += quantity is not None
+                record(db, retailer, ident, title, category, item.get("url") or search_url,
+                       amount, price.get("currency"), stock, quantity, status, now())
+    if not verified:
+        errors.append("No verified sealed Pokémon product results")
+    error = "; ".join(dict.fromkeys(errors))
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO retailer_checks VALUES (?,?,?,?,?,?)",
+                   (retailer, now(), pages, len(ids), verified, error))
+    logging.info("%s pages=%d tracked=%d verified=%d priced=%d stock_flags=%d quantities=%d %s",
+                 retailer, pages, len(ids), verified, priced, stock_flags, quantities, error)
+
+
+def run():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    with database() as db:
+        logging.info("Inventory storage opened; existing products=%s",
+                     db.execute("SELECT COUNT(*) FROM products").fetchone()[0])
+    interval = max(60, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "300")))
+    cycle = 0
+    while True:
+        started = time.monotonic()
+        for retailer in PLATFORMS:
+            if retailer not in PLATFORMS[:2] and cycle % 3:
+                continue
+            poll(retailer, refresh=cycle % (6 if retailer in PLATFORMS[:2] else 12) == 0)
+        cycle += 1
+        logging.info("Background cycle %d complete", cycle)
+        time.sleep(max(0, interval - (time.monotonic() - started)))
+
+
+if __name__ == "__main__":
+    run()

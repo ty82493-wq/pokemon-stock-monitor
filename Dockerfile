@@ -2,6 +2,6 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py .
+COPY main.py monitor.py start.sh ./
 EXPOSE 8080
-CMD ["sh", "-c", "streamlit run main.py --server.address 0.0.0.0 --server.port ${PORT:-8080} --server.headless true"]
+CMD ["bash", "start.sh"]
