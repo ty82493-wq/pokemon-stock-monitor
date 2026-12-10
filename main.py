@@ -20,7 +20,7 @@ def inventory():
         with database() as db:
             checks = [dict(row) for row in db.execute("SELECT * FROM retailer_checks")]
             products = [dict(row) for row in db.execute("""
-                SELECT retailer AS Retailer,title AS Product,category AS Category,
+                SELECT id AS ID, retailer AS Retailer,title AS Product,category AS Category,
                        price AS Price,currency AS Currency,
                        CASE WHEN julianday('now')-julianday(checked_at) > 30.0/1440
                             THEN 'Stale'
@@ -31,7 +31,7 @@ def inventory():
                 FROM products WHERE status!='not_found' ORDER BY retailer,title
             """)]
             restocks = [dict(row) for row in db.execute("""
-                SELECT retailer AS Retailer,title AS Product,price AS Price,
+                SELECT id AS ID, retailer AS Retailer,title AS Product,price AS Price,
                        currency AS Currency,quantity AS Quantity,
                        detected_at AS Detected,url AS URL
                 FROM restocks ORDER BY event_id DESC LIMIT 100
@@ -39,14 +39,12 @@ def inventory():
             usage = db.execute("""
                 SELECT COUNT(*),SUM(credits),COUNT(*)-COUNT(credits) FROM api_usage
             """).fetchone()
-            balance = db.execute("""
-                SELECT balance FROM api_usage WHERE balance IS NOT NULL
-                ORDER BY rowid DESC LIMIT 1
-            """).fetchone()
     except (RuntimeError, sqlite3.Error):
         st.warning("Inventory storage is unavailable.")
         return
 
+    products = [row for row in products if sealed_category(row["Product"], row.pop("ID"))]
+    restocks = [row for row in restocks if sealed_category(row["Product"], row.pop("ID"))]
     st.subheader("Live inventory")
     available = st.checkbox("In stock only")
     selected = st.multiselect("Scrapely retailers", sorted({row["Retailer"] for row in products}))
@@ -69,8 +67,6 @@ def inventory():
         st.dataframe(checks, hide_index=True)
         st.write(f"API requests **{usage[0]}** · Reported credits **{usage[1] or 0:.9g}** · "
                  f"Requests with no credit figure **{usage[2]}**")
-        if balance:
-            st.write(f"Latest reported remaining balance **{balance[0]:.9g} credits**")
 
 
 inventory()

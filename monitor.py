@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,7 +83,8 @@ def sealed_category(title, context=""):
         return None
     if re.search(r"single card|\bsingles\b|\bgraded\b|\b(?:psa|cgc|bgs)\s+\d|"
                  r"card sleeve|toploader|binder|deck box|empty|mystery box|"
-                 r"loose pack|blister|\bproxy\b|digital code", title, re.I):
+                 r"acrylic|protectors?|display case|protective case|plastic case|compatible (?:with|for)|"
+                 r"box not included|black star promo|alternate art holo|loose pack|blister|\bproxy\b|digital code", title, re.I):
         return None
     return next((name for name, pattern in CATEGORIES.items()
                  if re.search(pattern, title, re.I)), None)
@@ -143,7 +145,7 @@ def object_or_empty(value):
 def results(payload):
     data = object_or_empty(payload.get("data"))
     items = data.get("results", payload.get("results"))
-    if not isinstance(items, list):
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
         raise ApiError("Missing product results list")
     return items, data.get("next_page", payload.get("next_page"))
 
@@ -249,9 +251,11 @@ def record(db, retailer, ident, title, category, url, price, currency,
 def poll(retailer, refresh):
     with database() as db:
         found = {row["id"]: (row["title"], row["url"]) for row in db.execute(
-            "SELECT id,title,url FROM products WHERE retailer=? AND status!='not_found'", (retailer,))}
+            "SELECT id,title,url FROM products WHERE retailer=? AND status!='not_found'", (retailer,))
+                 if sealed_category(row["title"], row["id"])}
     pages = verified = priced = stock_flags = quantities = 0
     errors = []
+    statuses = Counter()
     if refresh or not found:
         pages = discover(retailer, found, errors)
         if retailer == PLATFORMS[0]:
@@ -278,7 +282,10 @@ def poll(retailer, refresh):
                 category = sealed_category(title, f"{ident} {search_title}")
                 if not category:
                     continue
-                status = item.get("status") or "missing"
+                status = item.get("status")
+                if status not in ("ok", "partial", "not_found", "unavailable"):
+                    status = "missing"
+                statuses[status] += 1
                 price = object_or_empty(item.get("price"))
                 amount = number(price.get("amount")) if status in ("ok", "partial") else None
                 stock = object_or_empty(item.get("availability")).get("inStock")
@@ -292,6 +299,8 @@ def poll(retailer, refresh):
                 quantities += quantity is not None
                 record(db, retailer, ident, title, category, item.get("url") or search_url,
                        amount, price.get("currency"), stock, quantity, status, now())
+    if statuses and any(status != "ok" for status in statuses):
+        errors.append(", ".join(f"{status}={count}" for status, count in sorted(statuses.items())))
     if not verified:
         errors.append("No verified sealed Pokémon product results")
     error = "; ".join(dict.fromkeys(errors))
