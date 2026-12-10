@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 
 API = "https://api.scrapelyserp.com/v1"
-PLATFORMS = ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target")
+PLATFORMS = ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target", "costco", "samsclub", "bestbuy")
 CATEGORIES = {
     "Booster boxes": r"booster (?:box|display)|36[ -]pack",
     "Elite Trainer Boxes": r"elite trainer box|\betb\b",
@@ -26,6 +26,41 @@ CATEGORIES = {
 QUERIES = ("Pokemon booster box", "Pokemon elite trainer box",
            "Pokemon booster bundle", "Pokemon premium collection")
 FORGE = "https://forgeandfiregaming.com"
+RETAIL_SEEDS = {
+    "costco": {
+        "2007497": ("Pokémon 30th Celebration Elite Trainer Box and Booster Bundle 2-pack",
+                    "https://www.costco.com/p/-/4201053980"),
+        "2007501": ("Pokémon 30th Celebration Ultra-Premium Collection 2-pack Day and Night Bundle",
+                    "https://www.costco.com/p/-/4201063569"),
+    },
+    "samsclub": {
+        "17295401081": ("Pokémon Lucario ex and Tyranitar ex Premium Collection",
+                        "https://www.samsclub.com/ip/17295401081"),
+    },
+    "bestbuy": {
+        "6621081": ("Pokémon Prismatic Evolutions Super-Premium Collection",
+                    "https://www.bestbuy.com/site/6621081.p"),
+        "6685559": ("Pokémon 30th Celebration Elite Trainer Box", "https://www.bestbuy.com/site/6685559.p"),
+    },
+}
+
+
+def online_stock(retailer, item, stock):
+    detail = object_or_empty(item.get(retailer))
+    if retailer == "costco":
+        programs = detail.get("programTypes")
+        shippable = isinstance(programs, list) and bool({"ShipIt", "2DayDelivery"} & set(
+            program for program in programs if isinstance(program, str)))
+        return stock if shippable and detail.get("buyable") is True else False if stock is False else None
+    if retailer == "samsclub":
+        shipping = object_or_empty(item.get("availability")).get("shipping")
+        return shipping if type(shipping) is bool else False if stock is False else None
+    if retailer == "bestbuy":
+        if detail.get("state") in {"in_store_only", "pre_order", "coming_soon", "sold_out"}:
+            return False
+    return stock
+
+
 SEEDS = {
     "forgeandfiregaming": {
         "pokemon/delta-reign-booster-box": "Delta Reign Booster Box",
@@ -272,7 +307,7 @@ def poll(retailer, refresh):
     pages = verified = priced = stock_flags = quantities = 0
     errors = []
     statuses = Counter()
-    if refresh:
+    if refresh and retailer not in {'costco', 'samsclub'}:
         pages = discover(retailer, found, errors)
         if retailer == PLATFORMS[0]:
             try:
@@ -282,7 +317,8 @@ def poll(retailer, refresh):
     for ident, title in SEEDS.get(retailer, {}).items():
         domain = FORGE if retailer == PLATFORMS[0] else "https://www.gamenerdz.com"
         found.setdefault(ident, (title, f"{domain}/{ident}"))
-    ids = list(found)
+    found.update(RETAIL_SEEDS.get(retailer, {}))
+    ids = list(RETAIL_SEEDS[retailer]) if retailer == "samsclub" else list(found)
     public_errors = set()
     direct_count = 0
     for start in range(0, len(ids), 20):
@@ -291,7 +327,7 @@ def poll(retailer, refresh):
             items = {str(item.get("id")): item for item in product_lookup(retailer, batch)}
         except ApiError as exc:
             errors.append(str(exc))
-            if retailer not in SEEDS:
+            if retailer not in SEEDS and retailer not in RETAIL_SEEDS:
                 break
             items = {}
         direct = {}
@@ -314,7 +350,7 @@ def poll(retailer, refresh):
             for ident in batch:
                 item = items.get(ident, {})
                 search_title, search_url = found[ident]
-                title = item.get("title") or search_title
+                title = search_title if ident in RETAIL_SEEDS.get(retailer, {}) else item.get("title") or search_title
                 category = sealed_category(title, f"{ident} {search_title}")
                 if not category:
                     continue
@@ -325,6 +361,8 @@ def poll(retailer, refresh):
                 amount = number(price.get("amount")) if status in ("ok", "partial") else None
                 stock = object_or_empty(item.get("availability")).get("inStock")
                 stock = stock if type(stock) is bool and status == "ok" else None
+                if retailer in RETAIL_SEEDS and status == "ok":
+                    stock = online_stock(retailer, item, stock)
                 quantity = object_or_empty(item.get(retailer)).get("stockLevel")
                 if type(quantity) is not int or quantity < 0 or status != "ok":
                     quantity = None

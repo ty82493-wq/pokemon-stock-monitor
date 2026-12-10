@@ -19,6 +19,9 @@ REFERENCES = {
     "30th celebration sylveon ex box": ("21.99", CELEBRATION),
     "30th celebration tech sticker collection alolan exeggutor": ("14.99", CELEBRATION),
     "30th celebration tech sticker collection lucario": ("14.99", CELEBRATION),
+    "30th celebration elite trainer box and booster bundle 2 pack": ("153.86", CELEBRATION),
+    "30th celebration ultra premium collection 2 pack day and night bundle": ("354.42", CELEBRATION),
+    "prismatic evolutions super premium collection": ("89.99", "https://www.bestbuy.com/product/a/6621081"),
     "prismatic evolutions elite trainer box": ("49.99", PRISMATIC),
 }
 
