@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -257,7 +258,7 @@ def poll(retailer, refresh):
     pages = verified = priced = stock_flags = quantities = 0
     errors = []
     statuses = Counter()
-    if refresh or not found:
+    if refresh:
         pages = discover(retailer, found, errors)
         if retailer == PLATFORMS[0]:
             try:
@@ -417,20 +418,33 @@ def run():
         logging.info("Scrapely account authentication HTTP 200")
     except ApiError as exc:
         logging.warning("Scrapely account check: %s", exc)
-    interval = max(60, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "300")))
-    cycle = 0
-    while True:
-        started = time.monotonic()
-        poll_pokemon_center()
-        for retailer in PLATFORMS:
-            if retailer == "amazon" and cycle % 3 == 0:
-                poll_smoke()
-            if retailer not in PLATFORMS[:2] and cycle % 3:
-                continue
-            poll(retailer, refresh=cycle % (6 if retailer in PLATFORMS[:2] else 12) == 0)
-        cycle += 1
-        logging.info("Background cycle %d complete", cycle)
-        time.sleep(max(0, interval - (time.monotonic() - started)))
+    interval = max(60, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "150")))
+    checks = {"pokemoncenter": poll_pokemon_center, "smokeandmirrors": poll_smoke}
+    logging.info("Stock check interval=%ds for all retailers", interval)
+    with ThreadPoolExecutor(max_workers=len(PLATFORMS) + len(checks)) as executor:
+        pending = {}
+        discovery_due = dict.fromkeys(PLATFORMS, 0)
+        cycle = 0
+        while True:
+            started = time.monotonic()
+            for retailer in (*PLATFORMS, *checks):
+                previous = pending.get(retailer)
+                if previous is not None:
+                    if not previous.done():
+                        logging.warning("%s still polling; skipped overlapping check", retailer)
+                        continue
+                    if previous.exception() is not None:
+                        logging.error("%s polling failed: %s", retailer, type(previous.exception()).__name__)
+                if retailer in checks:
+                    pending[retailer] = executor.submit(checks[retailer])
+                else:
+                    refresh = started >= discovery_due[retailer]
+                    if refresh:
+                        discovery_due[retailer] = started + (1800 if retailer in PLATFORMS[:2] else 3600)
+                    pending[retailer] = executor.submit(poll, retailer, refresh)
+            cycle += 1
+            logging.info("Background cycle %d dispatched", cycle)
+            time.sleep(max(0, interval - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":
