@@ -51,6 +51,56 @@ def sealed_category(title):
             return category
     return None
 
+st.subheader("Background inventory monitor")
+import threading
+import time
+@st.cache_resource
+def monitor_state():
+    state = {"rows": [], "errors": [], "updated": None, "credits": 0.0, "restocks": []}
+    def worker():
+        previous = {}
+        while True:
+            rows, errors = [], []
+            key = os.environ.get("SCRAPELY_API_KEY")
+            if key:
+                for retailer in ("amazon", "walmart", "target"):
+                    try:
+                        response = requests.get("https://api.scrapelyserp.com/v1/structured/" + retailer + "/search", headers={"Authorization": "Bearer " + key}, params={"query": "Pokemon booster box elite trainer box", "page": 1}, timeout=30, allow_redirects=False)
+                        response.raise_for_status()
+                        payload = response.json()
+                        state["credits"] += float(payload.get("credits", 0))
+                        for item in payload.get("data", {}).get("results", []):
+                            title = str(item.get("title") or "")
+                            category = sealed_category(title)
+                            if not category or not re.search(r"pok[eé]mon", title, re.I):
+                                continue
+                            ident = (retailer, item.get("id"))
+                            stock = item.get("in_stock")
+                            row = {"Retailer": retailer, "Product": title, "Price": item.get("price"), "Stock": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
+                            rows.append(row)
+                            if previous.get(ident) is False and stock is True:
+                                state["restocks"] = ([row] + state["restocks"])[:100]
+                            if isinstance(stock, bool):
+                                previous[ident] = stock
+                    except Exception as exc:
+                        errors.append(retailer + ": " + type(exc).__name__)
+            else:
+                errors.append("API key missing")
+            state.update(rows=rows, errors=errors, updated=datetime.datetime.now(datetime.timezone.utc).isoformat())
+            time.sleep(300)
+    threading.Thread(target=worker, daemon=True).start()
+    return state
+if os.environ.get("ENABLE_BACKGROUND_MONITOR") == "1":
+    state = monitor_state()
+    st.caption("Five-minute search polling; starts when dashboard is first opened. Last completed: " + str(state["updated"]))
+    st.caption("Credits used this process: " + str(state["credits"]))
+    st.dataframe(state["rows"], hide_index=True)
+    for error in state["errors"]:
+        st.warning(error)
+    st.write("Detected restocks (since process started)")
+    st.dataframe(state["restocks"], hide_index=True)
+else:
+    st.info("Background monitoring disabled.")
 st.subheader("Discover sealed Pokémon products")
 @st.cache_data(ttl=300, show_spinner=False)
 def discover_products(platform, query):
@@ -70,7 +120,7 @@ if st.button("Discover products across Amazon, Walmart and Target (uses credits)
                         category = sealed_category(title)
                         if category and re.search(r"pok[eé]mon", title, re.I):
                             stock = item.get("in_stock")
-                            found[item.get("id")] = {"Retailer": retailer, "ID": item.get("id"), "Product": title, "Category": category, "Price": (item.get("price") or {}).get("amount"), "Search availability": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
+                            found[item.get("id")] = {"Retailer": retailer, "ID": item.get("id"), "Product": title, "Category": category, "Price": item.get("price"), "Search availability": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
                 st.dataframe(list(found.values()), hide_index=True, column_config={"URL": st.column_config.LinkColumn("Product")})
             except (requests.RequestException, ValueError, TypeError):
                 st.warning(retailer + ": discovery failed; stock unknown.")
@@ -85,7 +135,7 @@ if st.button("Check inventory via Scrapely (uses credits)"):
         st.warning("Configure the API key and enter 1–10 product identifiers.")
     else:
         try:
-            response = requests.post("https://api.scrapelyserp.com/v1/products", headers={"Authorization": "Bearer " + key}, json={"platform": platform, "marketplace": "us", "ids": ids}, timeout=120, allow_redirects=False)
+            response = requests.post("https://api.scrapelyserp.com/v1/products", headers={"Authorization": "Bearer " + key}, json={"platform": platform, "marketplace": "us", "ids": ids, **({"tier": "lite"} if platform == "amazon" else {})}, timeout=120, allow_redirects=False)
             if response.status_code != 200:
                 st.warning("Scrapely HTTP " + str(response.status_code))
             else:
