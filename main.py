@@ -6,7 +6,7 @@ import sqlite3
 import requests
 import streamlit as st
 
-from monitor import CATEGORIES as SEALED_TYPES, database, sealed_category
+from monitor import CATEGORIES as SEALED_TYPES, database, sealed_category, smoke_catalog
 
 STORES = {"Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com"}
 
@@ -31,7 +31,7 @@ def inventory():
                 FROM products WHERE status!='not_found' ORDER BY retailer,title
             """)]
             restocks = [dict(row) for row in db.execute("""
-                SELECT id AS ID, retailer AS Retailer,title AS Product,price AS Price,
+                SELECT event_id AS Event,id AS ID, retailer AS Retailer,title AS Product,price AS Price,
                        currency AS Currency,quantity AS Quantity,
                        detected_at AS Detected,url AS URL
                 FROM restocks ORDER BY event_id DESC LIMIT 100
@@ -47,7 +47,7 @@ def inventory():
     restocks = [row for row in restocks if sealed_category(row["Product"], row.pop("ID"))]
     st.subheader("Live inventory")
     available = st.checkbox("In stock only")
-    selected = st.multiselect("Scrapely retailers", sorted({row["Retailer"] for row in products}))
+    selected = st.multiselect("Retailers", sorted({row["Retailer"] for row in products}))
     shown = [row for row in products if (not available or row["Availability"] == "In stock")
              and (not selected or row["Retailer"] in selected)]
     links = {"URL": st.column_config.LinkColumn("Product link")}
@@ -57,10 +57,20 @@ def inventory():
         st.info("No inventory matches yet.")
 
     st.subheader("Restock notifications")
-    count = len(restocks)
-    if count:
+    if restocks:
+        newest = restocks[0]["Event"]
+        last_seen = st.session_state.get("last_restock_event")
+        new_events = [row for row in restocks if last_seen is not None and row["Event"] > last_seen]
+        if new_events:
+            message = (f"{new_events[0]['Retailer']}: {new_events[0]['Product']} is back in stock."
+                       if len(new_events) == 1 else f"{len(new_events)} products are back in stock.")
+            st.toast(message, icon="📦")
+        st.session_state["last_restock_event"] = newest
+        for row in restocks:
+            row.pop("Event")
         st.dataframe(restocks, hide_index=True, column_config=links)
     else:
+        st.session_state.setdefault("last_restock_event", 0)
         st.info("No restocks detected yet. Alerts appear here after a verified out-of-stock item becomes available.")
 
     with st.expander("Monitor status and API credits", expanded=not bool(products)):
@@ -71,53 +81,8 @@ def inventory():
 
 inventory()
 
-@st.cache_data(ttl=300, show_spinner=False)
-def check_store(base):
-    url = base.rstrip("/") + "/products.json?limit=250"
-    checked = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    try:
-        products = []
-        for page_num in range(1, 11):
-            response = requests.get(url, params={"page": page_num}, timeout=12, headers={"User-Agent": "PokemonStockMonitor/0.4 (catalog availability check)", "Accept": "application/json"})
-            response.raise_for_status()
-            batch = response.json().get("products")
-            if not isinstance(batch, list):
-                return [], "Unsupported catalog response", checked
-            products.extend(batch)
-            if len(batch) < 250:
-                break
-        if not products:
-            return [], "Catalog returned no products; inventory cannot be verified", checked
-        rows = []
-        for product in products:
-            title = str(product.get("title") or "")
-            category = sealed_category(title, str(product.get("tags", "")))
-            if not category or not re.search(r"pok[eé]mon", title + " " + str(product.get("tags", "")), re.I):
-                continue
-            variants = product.get("variants")
-            if not isinstance(variants, list) or not variants:
-                continue
-            for variant in variants:
-                available = variant.get("available")
-                if available is True:
-                    status = "Retailer reports available"
-                elif available is False:
-                    status = "Retailer reports unavailable"
-                else:
-                    status = "Unknown"
-                price = variant.get("price")
-                name = title
-                variant_title = variant.get("title")
-                if variant_title and variant_title != "Default Title":
-                    name += " — " + str(variant_title)
-                handle = product.get("handle")
-                link = base.rstrip("/") + "/products/" + str(handle) if handle else base
-                rows.append({"Category": category, "Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
-        if not rows:
-            return [], "Catalog responded, but no matching sealed boxes were found; this does not mean out of stock", checked
-        return rows, None, checked
-    except (requests.RequestException, ValueError, TypeError):
-        return [], "Catalog unavailable or unsupported; stock unknown", checked
+check_store = st.cache_data(ttl=300, show_spinner=False)(smoke_catalog)
+
 
 if st.button("Refresh retailer checks"):
     st.cache_data.clear()
@@ -139,7 +104,7 @@ for name, base in STORES.items():
     elif not filtered:
         st.info("No retailer-reported available matches in the checked catalog.")
     else:
-        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Product URL": st.column_config.LinkColumn("Product link")})
+        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Variant ID": None, "Product URL": st.column_config.LinkColumn("Product link")})
 st.divider()
 st.subheader("Check an individual product right now")
 product_url = st.text_input("Paste a product link from Smoke and Mirrors Hobby")
@@ -147,7 +112,7 @@ if st.button("Check product page now"):
     from urllib.parse import urlparse
     parsed = urlparse(product_url.strip())
     allowed = {urlparse(base).hostname for base in STORES.values()}
-    if parsed.scheme != "https" or parsed.hostname not in allowed or not parsed.path.startswith("/products/"):
+    if parsed.scheme != "https" or parsed.netloc not in allowed or not parsed.path.startswith("/products/"):
         st.error("Enter an HTTPS product link from one of the supported stores.")
     else:
         try:

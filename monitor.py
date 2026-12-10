@@ -84,6 +84,7 @@ def sealed_category(title, context=""):
     if re.search(r"single card|\bsingles\b|\bgraded\b|\b(?:psa|cgc|bgs)\s+\d|"
                  r"card sleeve|toploader|binder|deck box|empty|mystery box|"
                  r"acrylic|protectors?|display case|protective case|plastic case|compatible (?:with|for)|"
+                 r"box case for|clear storage box|playmat|metal coin|pokemon coin|damage counter|burn markers|"
                  r"box not included|black star promo|alternate art holo|loose pack|blister|\bproxy\b|digital code", title, re.I):
         return None
     return next((name for name, pattern in CATEGORIES.items()
@@ -311,6 +312,70 @@ def poll(retailer, refresh):
                  retailer, pages, len(ids), verified, priced, stock_flags, quantities, error)
 
 
+def smoke_catalog(base):
+    url = base.rstrip("/") + "/products.json?limit=250"
+    checked = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    try:
+        products = []
+        for page_num in range(1, 11):
+            response = requests.get(url, params={"page": page_num}, timeout=12, headers={"User-Agent": "PokemonStockMonitor/0.4 (catalog availability check)", "Accept": "application/json"})
+            response.raise_for_status()
+            batch = response.json().get("products")
+            if not isinstance(batch, list):
+                return [], "Unsupported catalog response", checked
+            products.extend(batch)
+            if len(batch) < 250:
+                break
+        if not products:
+            return [], "Catalog returned no products; inventory cannot be verified", checked
+        rows = []
+        for product in products:
+            title = str(product.get("title") or "")
+            category = sealed_category(title, str(product.get("tags", "")))
+            if not category:
+                continue
+            variants = product.get("variants")
+            if not isinstance(variants, list) or not variants:
+                continue
+            for variant in variants:
+                available = variant.get("available")
+                if available is True:
+                    status = "Retailer reports available"
+                elif available is False:
+                    status = "Retailer reports unavailable"
+                else:
+                    status = "Unknown"
+                price = variant.get("price")
+                name = title
+                variant_title = variant.get("title")
+                if variant_title and variant_title != "Default Title":
+                    name += " — " + str(variant_title)
+                handle = product.get("handle")
+                link = base.rstrip("/") + "/products/" + str(handle) if handle else base
+                rows.append({"Variant ID": variant.get("id"), "Category": category, "Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
+        if not rows:
+            return [], "Catalog responded, but no matching sealed boxes were found; this does not mean out of stock", checked
+        return rows, None, checked
+    except (requests.RequestException, ValueError, TypeError):
+        return [], "Catalog unavailable or unsupported; stock unknown", checked
+
+def poll_smoke():
+    retailer = "smokeandmirrors"
+    rows, error, _ = smoke_catalog("https://www.smokeandmirrorshobby.com")
+    checked_at = now()
+    with database() as db:
+        for row in rows:
+            if row["Variant ID"] is None:
+                continue
+            stock = {"Retailer reports available": True, "Retailer reports unavailable": False}.get(row["Status"])
+            record(db, retailer, str(row["Variant ID"]), row["Product"], row["Category"],
+                   row["Product URL"], number(row["Price (USD, if store uses USD)"]), "USD",
+                   stock, None, "ok", checked_at)
+        db.execute("INSERT OR REPLACE INTO retailer_checks VALUES (?,?,?,?,?,?)",
+                   (retailer, checked_at, 0, len(rows), len(rows), error or ""))
+    logging.info("%s catalog variants=%d %s", retailer, len(rows), error or "")
+
+
 def run():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with database() as db:
@@ -326,6 +391,8 @@ def run():
     while True:
         started = time.monotonic()
         for retailer in PLATFORMS:
+            if retailer == "amazon" and cycle % 3 == 0:
+                poll_smoke()
             if retailer not in PLATFORMS[:2] and cycle % 3:
                 continue
             poll(retailer, refresh=cycle % (6 if retailer in PLATFORMS[:2] else 12) == 0)
