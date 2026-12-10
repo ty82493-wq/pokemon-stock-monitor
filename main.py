@@ -13,7 +13,23 @@ STORES = {
     "Forge and Fire Gaming": "https://forgeandfiregaming.com",
     "GameNerdz": "https://www.gamenerdz.com",
 }
-KEYWORDS = ("pokemon", "pokémon", "booster", "elite trainer", "prismatic", "surging sparks", "151")
+SEALED_TYPES = {
+    "Booster boxes": ("booster box", "booster display", "36 pack", "36-pack"),
+    "Elite Trainer Boxes": ("elite trainer box", "etb"),
+    "Collection / premium boxes": ("collection box", "premium collection", "ultra premium collection", "ultra-premium collection", "upc", "ex box", "v box"),
+    "Booster bundles": ("booster bundle",),
+    "Specialty boxes": ("mini tin display", "tin display", "build & battle box", "build and battle box"),
+}
+EXCLUSIONS = ("single card", "singles", "graded", "psa ", "cgc ", "bgs ", "card sleeve", "toploader", "binder", "deck box", "empty box", "mystery box", "booster pack", "loose pack", "blister pack")
+def sealed_category(title):
+    lower = title.lower()
+    if any(word in lower for word in EXCLUSIONS):
+        return None
+    for category, patterns in SEALED_TYPES.items():
+        if any(pattern in lower for pattern in patterns):
+            return category
+    return None
+
 st.info("Amazon and Walmart do not have authorized inventory integrations connected. Their availability is not checked here.")
 st.caption("Public Shopify catalog endpoints may be disabled or unsupported. Catalog availability alone is not verified stock. Use the product-page check below for a fresh second signal.")
 
@@ -30,7 +46,8 @@ def check_store(base):
         rows = []
         for product in products:
             title = str(product.get("title") or "")
-            if not any(term in title.lower() for term in KEYWORDS):
+            category = sealed_category(title)
+            if not category:
                 continue
             variants = product.get("variants")
             if not isinstance(variants, list) or not variants:
@@ -50,7 +67,7 @@ def check_store(base):
                     name += " — " + str(variant_title)
                 handle = product.get("handle")
                 link = base.rstrip("/") + "/products/" + str(handle) if handle else base
-                rows.append({"Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
+                rows.append({"Category": category, "Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
         return rows, None, checked
     except (requests.RequestException, ValueError, TypeError):
         return [], "Catalog unavailable or unsupported; stock unknown", checked
@@ -58,6 +75,9 @@ def check_store(base):
 if st.button("Refresh retailer checks"):
     st.cache_data.clear()
 
+st.caption("Showing sealed Pokémon box products only. Singles, individual packs, grading, and accessories are excluded by default.")
+selected_categories = st.multiselect("Box types", list(SEALED_TYPES), default=list(SEALED_TYPES))
+search_text = st.text_input("Search set or product (optional)", placeholder="Prismatic Evolutions, 151, Surging Sparks...")
 only_available = st.checkbox("Show retailer-reported available only", value=False)
 for name, base in STORES.items():
     st.subheader(name)
@@ -66,9 +86,9 @@ for name, base in STORES.items():
     if error:
         st.warning(error)
         continue
-    filtered = [row for row in rows if not only_available or row["Status"] == "Retailer reports available"]
+    filtered = [row for row in rows if row["Category"] in selected_categories and (not search_text or search_text.lower() in row["Product"].lower()) and (not only_available or row["Status"] == "Retailer reports available")]
     if not rows:
-        st.info("No matching Pokémon products in the first 250 catalog entries; inventory unknown.")
+        st.info("No matching sealed box products in the first 250 catalog entries; other catalog pages are not yet scanned.")
     elif not filtered:
         st.info("No retailer-reported available matches in the checked catalog.")
     else:
