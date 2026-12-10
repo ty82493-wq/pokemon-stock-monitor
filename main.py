@@ -1,4 +1,6 @@
 import datetime
+import json
+import re
 import requests
 import streamlit as st
 
@@ -13,7 +15,7 @@ STORES = {
 }
 KEYWORDS = ("pokemon", "pokémon", "booster", "elite trainer", "prismatic", "surging sparks", "151")
 st.info("Amazon and Walmart do not have authorized inventory integrations connected. Their availability is not checked here.")
-st.caption("Public Shopify catalog endpoints may be disabled or unsupported by some retailers. An inaccessible catalog means UNKNOWN, not sold out.")
+st.caption("Public Shopify catalog endpoints may be disabled or unsupported. Catalog availability alone is not verified stock. Use the product-page check below for a fresh second signal.")
 
 @st.cache_data(ttl=300, show_spinner=False)
 def check_store(base):
@@ -71,5 +73,49 @@ for name, base in STORES.items():
         st.info("No retailer-reported available matches in the checked catalog.")
     else:
         st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Product URL": st.column_config.LinkColumn("Product link")})
+st.divider()
+st.subheader("Check an individual product right now")
+product_url = st.text_input("Paste a product link from one of the three retailers")
+if st.button("Check product page now"):
+    from urllib.parse import urlparse
+    parsed = urlparse(product_url.strip())
+    allowed = {urlparse(base).hostname for base in STORES.values()}
+    if parsed.scheme != "https" or parsed.hostname not in allowed or not parsed.path.startswith("/products/"):
+        st.error("Enter an HTTPS product link from one of the supported stores.")
+    else:
+        try:
+            page = requests.get(product_url, timeout=12, allow_redirects=False, headers={"User-Agent": "Mozilla/5.0"})
+            page.raise_for_status()
+            html = page.text
+            signals = set()
+            for match in re.findall(r'<script[^>]*type=["\\\']application/ld\\+json["\\\'][^>]*>(.*?)</script>', html, flags=re.I | re.S):
+                try:
+                    blocks = json.loads(match)
+                    blocks = blocks if isinstance(blocks, list) else [blocks]
+                    for block in blocks:
+                        if not isinstance(block, dict):
+                            continue
+                        offers = block.get("offers", [])
+                        offers = offers if isinstance(offers, list) else [offers]
+                        for offer in offers:
+                            if isinstance(offer, dict):
+                                availability = str(offer.get("availability", "")).lower()
+                                if "instock" in availability:
+                                    signals.add("in stock")
+                                if "outofstock" in availability or "soldout" in availability:
+                                    signals.add("out of stock")
+                except (ValueError, TypeError):
+                    pass
+            if signals == {"in stock"}:
+                st.success("Product page currently advertises IN STOCK. This is retailer-reported, not checkout-confirmed.")
+            elif signals == {"out of stock"}:
+                st.warning("Product page currently advertises OUT OF STOCK.")
+            elif signals:
+                st.warning("Conflicting availability signals on the product page; status UNKNOWN.")
+            else:
+                st.info("No machine-readable availability found on the product page; status UNKNOWN.")
+            st.caption("Fresh page request at " + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") + ". Product page and catalog may share the same inventory backend; this is not independent physical-stock verification.")
+        except requests.RequestException:
+            st.warning("Product page check failed; stock UNKNOWN.")
 st.divider()
 st.caption("Availability is based on public product variant fields at check time and can change before checkout. A listing alone is not proof of stock. No automated purchase or stock alert is enabled.")
