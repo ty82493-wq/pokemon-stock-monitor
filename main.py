@@ -44,13 +44,37 @@ SEALED_TYPES = {
 EXCLUSIONS = ("single card", "singles", "graded", "psa ", "cgc ", "bgs ", "card sleeve", "toploader", "binder", "deck box", "empty box", "mystery box", "booster pack", "loose pack", "blister pack")
 def sealed_category(title):
     lower = title.lower()
-    if any(word in lower for word in EXCLUSIONS):
+    if any(word in lower for word in EXCLUSIONS if word != "booster pack"):
         return None
     for category, patterns in SEALED_TYPES.items():
         if any(pattern in lower for pattern in patterns):
             return category
     return None
 
+st.subheader("Discover sealed Pokémon products")
+@st.cache_data(ttl=300, show_spinner=False)
+def discover_products(platform, query):
+    response = requests.get("https://api.scrapelyserp.com/v1/structured/" + platform + "/search", headers={"Authorization": "Bearer " + os.environ["SCRAPELY_API_KEY"]}, params={"query": query, "page": 1}, timeout=30, allow_redirects=False)
+    response.raise_for_status()
+    return response.json().get("data", {}).get("results", [])
+if st.button("Discover products across Amazon, Walmart and Target (uses credits)"):
+    if not os.environ.get("SCRAPELY_API_KEY"):
+        st.warning("API key missing.")
+    else:
+        for retailer in ("amazon", "walmart", "target"):
+            found = {}
+            try:
+                for query in ("Pokemon booster box", "Pokemon elite trainer box", "Pokemon booster bundle", "Pokemon premium collection"):
+                    for item in discover_products(retailer, query):
+                        title = str(item.get("title") or "")
+                        category = sealed_category(title)
+                        if category and re.search(r"pok[eé]mon", title, re.I):
+                            stock = item.get("in_stock")
+                            found[item.get("id")] = {"Retailer": retailer, "ID": item.get("id"), "Product": title, "Category": category, "Price": (item.get("price") or {}).get("amount"), "Search availability": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
+                st.dataframe(list(found.values()), hide_index=True, column_config={"URL": st.column_config.LinkColumn("Product")})
+            except (requests.RequestException, ValueError, TypeError):
+                st.warning(retailer + ": discovery failed; stock unknown.")
+st.caption("Discovery searches one page per query. Search results are not checkout-confirmed. Forge and Fire and GameNerdz require known product identifiers.")
 st.subheader("Scrapely product checks")
 platform = st.selectbox("Retailer", ["forgeandfiregaming", "gamenerdz", "walmart", "target", "amazon"])
 ids_text = st.text_area("Product IDs or retailer paths (one per line)", help="Forge and Fire: product URL path; Amazon: ASIN; Walmart: item ID; Target: TCIN. Use the retailer's product identifier.")
@@ -100,7 +124,7 @@ def check_store(base):
         for product in products:
             title = str(product.get("title") or "")
             category = sealed_category(title)
-            if not category:
+            if not category or not re.search(r"pok[eé]mon", title + " " + str(product.get("tags", "")), re.I):
                 continue
             variants = product.get("variants")
             if not isinstance(variants, list) or not variants:
