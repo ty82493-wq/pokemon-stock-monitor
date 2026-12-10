@@ -30,9 +30,12 @@ SEEDS = {
     "forgeandfiregaming": {
         "pokemon/delta-reign-booster-box": "Delta Reign Booster Box",
         "pokemon/delta-reign-booster-bundle": "Delta Reign Booster Bundle",
+        "pokemon/delta-reign-elite-trainer-box": "Delta Reign Elite Trainer Box",
         "pokemon/perfect-order-booster-bundle": "Perfect Order Booster Bundle",
     },
     "gamenerdz": {
+        "pokemon-mega-evolution-delta-reign-booster-box": "Pokemon Delta Reign Booster Box",
+        "pokemon-mega-evolution-delta-reign-elite-trainer-box": "Pokemon Delta Reign Elite Trainer Box",
         "pokemon-mega-evolution-booster-bundle": "Pokemon Mega Evolution Booster Bundle",
         "pokemon-mega-evolution-delta-reign-booster-bundle": "Pokemon Delta Reign Booster Bundle",
     },
@@ -269,13 +272,33 @@ def poll(retailer, refresh):
         domain = FORGE if retailer == PLATFORMS[0] else "https://www.gamenerdz.com"
         found.setdefault(ident, (title, f"{domain}/{ident}"))
     ids = list(found)
+    public_errors = set()
+    direct_count = 0
     for start in range(0, len(ids), 20):
         batch = ids[start:start + 20]
         try:
             items = {str(item.get("id")): item for item in product_lookup(retailer, batch)}
         except ApiError as exc:
             errors.append(str(exc))
-            break
+            if retailer not in SEEDS:
+                break
+            items = {}
+        direct = {}
+        for ident in batch:
+            if ident not in SEEDS.get(retailer, {}) or public_errors.intersection(
+                {"HTTP 401", "HTTP 403", "HTTP 429", "HTTP 503"}
+            ):
+                continue
+            item = items.get(ident, {})
+            if item.get("status") == "ok" and type(object_or_empty(item.get("availability")).get("inStock")) is bool:
+                continue
+            from pokemon_center import check_product
+            url = f"{domain}/{ident}" + ("/" if retailer == PLATFORMS[0] else "")
+            offer, issue = check_product(url)
+            if offer:
+                direct[ident] = (*offer, url)
+            elif issue:
+                public_errors.add(issue)
         with database() as db:
             for ident in batch:
                 item = items.get(ident, {})
@@ -295,12 +318,23 @@ def poll(retailer, refresh):
                 quantity = object_or_empty(item.get(retailer)).get("stockLevel")
                 if type(quantity) is not int or quantity < 0 or status != "ok":
                     quantity = None
-                verified += status == "ok" and bool(item.get("title"))
+                url = item.get("url") or search_url
+                if ident in direct:
+                    _, raw_amount, currency, stock, url = direct[ident]
+                    amount = number(raw_amount)
+                    price = {"currency": currency}
+                    title = SEEDS[retailer][ident]
+                    status = "ok"
+                    direct_count += 1
+                verified += status == "ok" and (bool(item.get("title")) or ident in direct)
                 priced += amount is not None
                 stock_flags += stock is not None
                 quantities += quantity is not None
-                record(db, retailer, ident, title, category, item.get("url") or search_url,
+                record(db, retailer, ident, title, category, url,
                        amount, price.get("currency"), stock, quantity, status, now())
+    errors.extend(f"Public page: {issue}" for issue in sorted(public_errors))
+    if direct_count:
+        logging.info("%s public_product_pages_verified=%d", retailer, direct_count)
     if statuses and any(status != "ok" for status in statuses):
         errors.append(", ".join(f"{status}={count}" for status, count in sorted(statuses.items())))
     if not verified:
