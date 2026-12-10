@@ -1,3 +1,4 @@
+import os
 import datetime
 import json
 import re
@@ -7,6 +8,32 @@ import streamlit as st
 st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout="wide")
 st.title("Pokémon Stock Monitor")
 st.caption("Retailer-reported product availability, not a guaranteed checkout or local-store inventory confirmation.")
+
+st.subheader("Pokémon Center — highest priority")
+st.markdown("[Official Pokémon Center](https://www.pokemoncenter.com/)")
+st.info("Automated stock feed not yet verified. No availability claim is made.")
+
+with st.expander("Scrapely connection test"):
+    if st.button("Test API connection (free)"):
+        key = os.environ.get("SCRAPELY_API_KEY")
+        if not key:
+            st.warning("API key not configured.")
+        else:
+            try:
+                result = requests.get("https://api.scrapelyserp.com/v1/account", headers={"Authorization": "Bearer " + key}, timeout=20, allow_redirects=False)
+                if result.status_code == 200:
+                    st.success("Scrapely authentication successful.")
+                else:
+                    st.warning("Scrapely returned HTTP " + str(result.status_code))
+            except requests.RequestException:
+                st.warning("Connection failed.")
+    if st.button("List supported retailer platforms (free)"):
+        try:
+            result = requests.get("https://api.scrapelyserp.com/v1/platforms", timeout=20)
+            result.raise_for_status()
+            st.json(result.json())
+        except (requests.RequestException, ValueError):
+            st.warning("Platform lookup failed.")
 
 STORES = {
     "Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com",
