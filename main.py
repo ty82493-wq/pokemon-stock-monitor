@@ -63,19 +63,19 @@ def monitor_state():
             rows, errors = [], []
             key = os.environ.get("SCRAPELY_API_KEY")
             if key:
-                for retailer in ("amazon", "walmart", "target"):
+                for retailer in ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target"):
                     try:
                         response = requests.get("https://api.scrapelyserp.com/v1/structured/" + retailer + "/search", headers={"Authorization": "Bearer " + key}, params={"query": "Pokemon booster box elite trainer box", "page": 1}, timeout=30, allow_redirects=False)
                         response.raise_for_status()
                         payload = response.json()
                         state["credits"] += float(payload.get("credits", 0))
-                        for item in payload.get("data", {}).get("results", []):
+                        for item in payload.get("data", {}).get("results", payload.get("results", [])):
                             title = str(item.get("title") or "")
                             category = sealed_category(title)
                             if not category or not re.search(r"pok[eé]mon", title, re.I):
                                 continue
                             ident = (retailer, item.get("id"))
-                            stock = item.get("in_stock")
+                            stock = item.get("in_stock", item.get("inStock"))
                             row = {"Retailer": retailer, "Product": title, "Price": item.get("price"), "Stock": "Available" if stock is True else "Unavailable" if stock is False else "Unknown", "URL": item.get("url")}
                             rows.append(row)
                             if previous.get(ident) is False and stock is True:
@@ -106,12 +106,13 @@ st.subheader("Discover sealed Pokémon products")
 def discover_products(platform, query):
     response = requests.get("https://api.scrapelyserp.com/v1/structured/" + platform + "/search", headers={"Authorization": "Bearer " + os.environ["SCRAPELY_API_KEY"]}, params={"query": query, "page": 1}, timeout=30, allow_redirects=False)
     response.raise_for_status()
-    return response.json().get("data", {}).get("results", [])
-if st.button("Discover products across Amazon, Walmart and Target (uses credits)"):
+    payload = response.json()
+    return payload.get("data", {}).get("results", payload.get("results", []))
+if st.button("Discover products across all five Scrapely retailers (uses credits)"):
     if not os.environ.get("SCRAPELY_API_KEY"):
         st.warning("API key missing.")
     else:
-        for retailer in ("amazon", "walmart", "target"):
+        for retailer in ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target"):
             found = {}
             try:
                 for query in ("Pokemon booster box", "Pokemon elite trainer box", "Pokemon booster bundle", "Pokemon premium collection"):
@@ -124,7 +125,7 @@ if st.button("Discover products across Amazon, Walmart and Target (uses credits)
                 st.dataframe(list(found.values()), hide_index=True, column_config={"URL": st.column_config.LinkColumn("Product")})
             except (requests.RequestException, ValueError, TypeError):
                 st.warning(retailer + ": discovery failed; stock unknown.")
-st.caption("Discovery searches one page per query. Search results are not checkout-confirmed. Forge and Fire and GameNerdz require known product identifiers.")
+st.caption("Discovery searches one page per query. Search results are not checkout-confirmed. Forge and Fire returns up to 12 matches per query; GameNerdz supports pagination.")
 st.subheader("Scrapely product checks")
 platform = st.selectbox("Retailer", ["forgeandfiregaming", "gamenerdz", "walmart", "target", "amazon"])
 ids_text = st.text_area("Product IDs or retailer paths (one per line)", help="Forge and Fire: product URL path; Amazon: ASIN; Walmart: item ID; Target: TCIN. Use the retailer's product identifier.")
