@@ -1,0 +1,52 @@
+"""US single-unit MSRP references from published distributor pricing."""
+
+import re
+import unicodedata
+from decimal import Decimal, InvalidOperation
+
+DELTA = "https://www.phdgames.com/2026/08/20/pokemon-tcg-mega-evolution-delta-reign/"
+CELEBRATION = "https://www.phdgames.com/2026/07/10/pokemon-tcg-30th-celebration/"
+PRISMATIC = "https://www.phdgames.com/2024/11/08/pokemon-tcg-scarlet-amp-violetprismatic-evolutions/"
+
+# Case MSRPs are divided by the distributor's published count only for single units.
+REFERENCES = {
+    "delta reign booster box": ("161.64", DELTA),
+    "delta reign elite trainer box": ("49.99", DELTA),
+    "delta reign booster bundle": ("26.94", DELTA),
+    "30th celebration elite trainer box": ("49.99", CELEBRATION),
+    "30th celebration booster bundle": ("26.94", CELEBRATION),
+    "30th celebration greninja ex box": ("21.99", CELEBRATION),
+    "30th celebration sylveon ex box": ("21.99", CELEBRATION),
+    "30th celebration tech sticker collection alolan exeggutor": ("14.99", CELEBRATION),
+    "30th celebration tech sticker collection lucario": ("14.99", CELEBRATION),
+    "prismatic evolutions elite trainer box": ("49.99", PRISMATIC),
+}
+
+
+def reference(title):
+    title = unicodedata.normalize("NFKD", title.casefold())
+    title = "".join(char for char in title if not unicodedata.combining(char))
+    title = re.sub(r"[^a-z0-9]+", " ", title).strip()
+    title = re.sub(r" (?:new|limit \d+|english)$", "", title)
+    title = re.sub(r" limit \d+$", "", title)
+    title = re.sub(r"^(?:pokemon(?: tcg| trading card game)? )", "", title)
+    title = re.sub(r"^(?:mega evolution|scarlet (?:and )?violet) ", "", title)
+    title = re.sub(r"\b(?:etb|booster display)\b",
+                   lambda match: {"etb": "elite trainer box", "booster display": "booster box"}[match[0]], title)
+    return REFERENCES.get(title)
+
+
+def compare(title, price, currency):
+    match = reference(title)
+    if match is None:
+        return {"MSRP": None, "Price check": "MSRP unverified", "MSRP source": None}
+    amount, source = match
+    try:
+        price = Decimal(str(price))
+        valid = currency == "USD" and price.is_finite() and price > 0
+    except InvalidOperation:
+        valid = False
+    status = "USD price unavailable"
+    if valid:
+        status = "At or below MSRP" if price <= Decimal(amount) else "Above MSRP"
+    return {"MSRP": float(amount), "Price check": status, "MSRP source": source}

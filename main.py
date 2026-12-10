@@ -6,6 +6,7 @@ import sqlite3
 import requests
 import streamlit as st
 
+from msrp import compare
 from monitor import CATEGORIES as SEALED_TYPES, database, sealed_category, smoke_catalog
 
 STORES = {"Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com"}
@@ -14,8 +15,17 @@ st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout
 st.title("Pokémon Stock Monitor")
 st.caption("Retailer-reported online inventory · Pokémon Center paused")
 
+msrp_only = st.checkbox("At or below verified MSRP only", value=True,
+                        help="Compares USD item prices before shipping and tax. Listings without a verified reference price are hidden.")
+
+MSRP_COLUMNS = {
+    "MSRP": st.column_config.NumberColumn("US MSRP", format="$%.2f"),
+    "MSRP source": st.column_config.LinkColumn("MSRP source", display_text="Distributor"),
+}
+
+
 @st.fragment(run_every="30s")
-def inventory():
+def inventory(msrp_only):
     try:
         with database() as db:
             checks = [dict(row) for row in db.execute("SELECT * FROM retailer_checks")]
@@ -45,30 +55,37 @@ def inventory():
 
     products = [row for row in products if sealed_category(row["Product"], row.pop("ID"))]
     restocks = [row for row in restocks if sealed_category(row["Product"], row.pop("ID"))]
+    for row in products + restocks:
+        row.update(compare(row["Product"], row["Price"], row["Currency"]))
+
     st.subheader("Live inventory")
     available = st.checkbox("In stock only")
     selected = st.multiselect("Retailers", sorted({row["Retailer"] for row in products}))
     shown = [row for row in products if (not available or row["Availability"] == "In stock")
-             and (not selected or row["Retailer"] in selected)]
-    links = {"URL": st.column_config.LinkColumn("Product link")}
+             and (not selected or row["Retailer"] in selected)
+             and (not msrp_only or row["Price check"] == "At or below MSRP")]
+    shown.sort(key=lambda row: (row["Availability"] != "In stock", row["Retailer"], row["Product"]))
+    links = {"URL": st.column_config.LinkColumn("Product link"), **MSRP_COLUMNS}
     if shown:
         st.dataframe(shown, hide_index=True, column_config=links)
     else:
-        st.info("No inventory matches yet.")
+        st.info("No listings match your filters.")
 
     st.subheader("Restock notifications")
     if restocks:
         newest = restocks[0]["Event"]
         last_seen = st.session_state.get("last_restock_event")
-        new_events = [row for row in restocks if last_seen is not None and row["Event"] > last_seen]
+        matching = [row for row in restocks if not msrp_only or row["Price check"] == "At or below MSRP"]
+        new_events = [row for row in matching if last_seen is not None and row["Event"] > last_seen]
         if new_events:
             message = (f"{new_events[0]['Retailer']}: {new_events[0]['Product']} is back in stock."
                        if len(new_events) == 1 else f"{len(new_events)} products are back in stock.")
             st.toast(message, icon="📦")
         st.session_state["last_restock_event"] = newest
-        for row in restocks:
-            row.pop("Event")
-        st.dataframe(restocks, hide_index=True, column_config=links)
+        if matching:
+            st.dataframe(matching, hide_index=True, column_config={**links, "Event": None})
+        else:
+            st.info("No restocks match the MSRP filter.")
     else:
         st.session_state.setdefault("last_restock_event", 0)
         st.info("No restocks detected yet. Alerts appear here after a verified out-of-stock item becomes available.")
@@ -79,7 +96,7 @@ def inventory():
                  f"Requests with no credit figure **{usage[2]}**")
 
 
-inventory()
+inventory(msrp_only)
 
 check_store = st.cache_data(ttl=300, show_spinner=False)(smoke_catalog)
 
@@ -99,12 +116,18 @@ for name, base in STORES.items():
         st.warning(error)
         continue
     filtered = [row for row in rows if row["Category"] in selected_categories and (not search_text or search_text.lower() in row["Product"].lower()) and (not only_available or row["Status"] == "Retailer reports available")]
+    filtered = [
+        {**row, **compare(row["Product"], row["Price (USD, if store uses USD)"], "USD")}
+        for row in filtered
+    ]
+    filtered = [row for row in filtered if not msrp_only or row["Price check"] == "At or below MSRP"]
+    filtered.sort(key=lambda row: row["Status"] != "Retailer reports available")
     if not rows:
         st.info("No matching sealed box products in the scanned catalog pages (up to 2,500 entries). This is not proof of no stock.")
     elif not filtered:
-        st.info("No retailer-reported available matches in the checked catalog.")
+        st.info("No listings match your filters in the checked catalog.")
     else:
-        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Variant ID": None, "Product URL": st.column_config.LinkColumn("Product link")})
+        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={**MSRP_COLUMNS, "Variant ID": None, "Product URL": st.column_config.LinkColumn("Product link")})
 st.divider()
 st.subheader("Check an individual product right now")
 product_url = st.text_input("Paste a product link from Smoke and Mirrors Hobby")
