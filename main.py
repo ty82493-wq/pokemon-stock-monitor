@@ -48,6 +48,8 @@ def check_store(base):
             products.extend(batch)
             if len(batch) < 250:
                 break
+        if not products:
+            return [], "Catalog returned no products; inventory cannot be verified", checked
         rows = []
         for product in products:
             title = str(product.get("title") or "")
@@ -73,6 +75,8 @@ def check_store(base):
                 handle = product.get("handle")
                 link = base.rstrip("/") + "/products/" + str(handle) if handle else base
                 rows.append({"Category": category, "Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})
+        if not rows:
+            return [], "Catalog responded, but no matching sealed boxes were found; this does not mean out of stock", checked
         return rows, None, checked
     except (requests.RequestException, ValueError, TypeError):
         return [], "Catalog unavailable or unsupported; stock unknown", checked
@@ -87,13 +91,13 @@ only_available = st.checkbox("Show retailer-reported available only", value=Fals
 for name, base in STORES.items():
     st.subheader(name)
     rows, error, checked = check_store(base)
-    st.caption("Last checked: " + checked)
+    st.caption("Last checked: " + checked + " · Source: public /products.json catalog (not checkout-confirmed)")
     if error:
         st.warning(error)
         continue
     filtered = [row for row in rows if row["Category"] in selected_categories and (not search_text or search_text.lower() in row["Product"].lower()) and (not only_available or row["Status"] == "Retailer reports available")]
     if not rows:
-        st.info("No matching sealed box products in the scanned catalog pages (up to 2,500 entries).")
+        st.info("No matching sealed box products in the scanned catalog pages (up to 2,500 entries). This is not proof of no stock.")
     elif not filtered:
         st.info("No retailer-reported available matches in the checked catalog.")
     else:
