@@ -18,7 +18,7 @@ SEALED_TYPES = {
     "Elite Trainer Boxes": ("elite trainer box", "etb"),
     "Collection / premium boxes": ("collection box", "premium collection", "ultra premium collection", "ultra-premium collection", "upc", "ex box", "v box"),
     "Booster bundles": ("booster bundle",),
-    "Specialty boxes": ("mini tin display", "tin display", "build & battle box", "build and battle box"),
+    "Specialty boxes": ("mini tin display", "tin display", "build & battle box", "build and battle box", "anniversary", "celebration", "collector chest", "collection", "figure collection", "poster collection", "tech sticker collection", "surprise box", "battle stadium"),
 }
 EXCLUSIONS = ("single card", "singles", "graded", "psa ", "cgc ", "bgs ", "card sleeve", "toploader", "binder", "deck box", "empty box", "mystery box", "booster pack", "loose pack", "blister pack")
 def sealed_category(title):
@@ -38,11 +38,16 @@ def check_store(base):
     url = base.rstrip("/") + "/products.json?limit=250"
     checked = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     try:
-        response = requests.get(url, timeout=12, headers={"User-Agent": "PokemonStockMonitor/0.3 (catalog availability check)", "Accept": "application/json"})
-        response.raise_for_status()
-        products = response.json().get("products")
-        if not isinstance(products, list):
-            return [], "Unsupported catalog response", checked
+        products = []
+        for page_num in range(1, 11):
+            response = requests.get(url, params={"page": page_num}, timeout=12, headers={"User-Agent": "PokemonStockMonitor/0.4 (catalog availability check)", "Accept": "application/json"})
+            response.raise_for_status()
+            batch = response.json().get("products")
+            if not isinstance(batch, list):
+                return [], "Unsupported catalog response", checked
+            products.extend(batch)
+            if len(batch) < 250:
+                break
         rows = []
         for product in products:
             title = str(product.get("title") or "")
@@ -88,7 +93,7 @@ for name, base in STORES.items():
         continue
     filtered = [row for row in rows if row["Category"] in selected_categories and (not search_text or search_text.lower() in row["Product"].lower()) and (not only_available or row["Status"] == "Retailer reports available")]
     if not rows:
-        st.info("No matching sealed box products in the first 250 catalog entries; other catalog pages are not yet scanned.")
+        st.info("No matching sealed box products in the scanned catalog pages (up to 2,500 entries).")
     elif not filtered:
         st.info("No retailer-reported available matches in the checked catalog.")
     else:
