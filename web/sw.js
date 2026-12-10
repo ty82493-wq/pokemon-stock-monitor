@@ -1,7 +1,8 @@
 self.addEventListener('push', event => {
   const alert = event.data.json();
   event.waitUntil(self.registration.showNotification(alert.title, {
-    body: alert.body, icon: '/alerts/icon.svg', tag: 'stock-' + alert.id,
+    body: alert.body, silent: false, vibrate: [350, 150, 350, 150, 600],
+    icon: '/alerts/icon.svg', tag: 'stock-' + alert.id,
     data: {url: alert.url}
   }));
 });

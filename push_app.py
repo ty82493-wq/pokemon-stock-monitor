@@ -19,6 +19,8 @@ from waitress import serve
 from monitor import database
 from msrp import compare
 
+ALERT_TITLE = "NUKE ALERT"
+
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 4096
 WEB = Path(__file__).parent / "web"
@@ -121,7 +123,7 @@ def test():
         if not changed.rowcount:
             abort(429)
     try:
-        send(sub, {"id": "test", "title": "Pokémon Stock Monitor", "body": "Test alert. Your device can receive restocks.", "url": "/"})
+        send(sub, {"id": "test", "title": ALERT_TITLE, "body": "Test alert. Your device can receive restocks.", "url": "/"})
     except (WebPushException, VapidException, ValueError, OSError) as exc:
         logging.warning("Test push failed: %s", type(exc).__name__)
         abort(502)
@@ -142,7 +144,7 @@ def deliver():
             if qualifies:
                 try:
                     send(json.loads(device["subscription"]), {
-                        "id": str(event["event_id"]), "title": "Pokémon back in stock",
+                        "id": str(event["event_id"]), "title": ALERT_TITLE,
                         "body": f"{event['retailer']} · {event['title']} · ${price:.2f}",
                         "url": event["url"] or "/",
                     })
