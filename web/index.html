@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pokémon Stock Alerts</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg">
+<style>
+body{font:16px system-ui;background:#101827;color:#f3f5fa;margin:0;padding:2rem}
+main{max-width:34rem;margin:8vh auto}p{line-height:1.55;color:#c1cbe0}
+label,input,button{display:block;margin:.75rem 0}input,button{font:inherit;padding:.65rem;border-radius:.4rem}
+button{background:#ffcf57;color:#101827;border:0;font-weight:650;cursor:pointer}
+a{color:#ffcf57}button:disabled{opacity:.55}
+</style></head><body><main>
+<a href="/">Inventory dashboard</a><h1>Pokémon Stock Alerts</h1>
+<p>Get a separate device notification for each verified restock at or below MSRP. Tap a notification to open the product.</p>
+<p>On iPhone, open this page in Safari, then use Share → Add to Home Screen. Open the installed app before enabling alerts. On Android or desktop, use the browser’s install option when available.</p>
+<label for="code">Enrollment code</label><input id="code" type="password" autocomplete="off">
+<button id="enable">Enable alerts</button><button id="test" disabled>Send test notification</button>
+<p id="status" role="status"></p>
+</main><script src="app.js" defer></script></body></html>

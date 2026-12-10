@@ -376,6 +376,37 @@ def poll_smoke():
     logging.info("%s catalog variants=%d %s", retailer, len(rows), error or "")
 
 
+def poll_pokemon_center():
+    from pokemon_center import PRODUCTS, check
+
+    retailer = "pokemoncenter"
+    observed = []
+    error = ""
+    for sku in PRODUCTS:
+        offer, issue = check(sku)
+        observed.append((sku, offer))
+        if issue:
+            error = issue
+        if issue in {"HTTP 401", "HTTP 403", "HTTP 429", "HTTP 503"}:
+            break
+    found = dict(observed)
+    checked = now()
+    verified = 0
+    with database() as db:
+        for sku, fallback in PRODUCTS.items():
+            title, price, currency, stock = found.get(sku) or (fallback, None, None, None)
+            title = title or fallback
+            category = sealed_category(title, fallback) or sealed_category(fallback)
+            if not category:
+                continue
+            verified += stock is not None
+            record(db, retailer, sku, title, category, "https://www.pokemoncenter.com/product/" + sku,
+                   number(price), currency, stock, None, "ok" if stock is not None else "unavailable", checked)
+        db.execute("INSERT OR REPLACE INTO retailer_checks VALUES (?,?,?,?,?,?)",
+                   (retailer, checked, len(observed), len(PRODUCTS), verified, error))
+    logging.info("pokemoncenter checked=%d verified=%d %s", len(observed), verified, error)
+
+
 def run():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with database() as db:
@@ -390,6 +421,7 @@ def run():
     cycle = 0
     while True:
         started = time.monotonic()
+        poll_pokemon_center()
         for retailer in PLATFORMS:
             if retailer == "amazon" and cycle % 3 == 0:
                 poll_smoke()
