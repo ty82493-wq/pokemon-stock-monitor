@@ -9,10 +9,6 @@ st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout
 st.title("Pokémon Stock Monitor")
 st.caption("Retailer-reported product availability, not a guaranteed checkout or local-store inventory confirmation.")
 
-st.subheader("Pokémon Center — highest priority")
-st.markdown("[Official Pokémon Center](https://www.pokemoncenter.com/)")
-st.info("Automated stock feed not yet verified. No availability claim is made.")
-
 with st.expander("Scrapely connection test"):
     if st.button("Test API connection (free)"):
         key = os.environ.get("SCRAPELY_API_KEY")
@@ -37,8 +33,6 @@ with st.expander("Scrapely connection test"):
 
 STORES = {
     "Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com",
-    "Forge and Fire Gaming": "https://forgeandfiregaming.com",
-    "GameNerdz": "https://www.gamenerdz.com",
 }
 SEALED_TYPES = {
     "Booster boxes": ("booster box", "booster display", "36 pack", "36-pack"),
@@ -57,7 +51,32 @@ def sealed_category(title):
             return category
     return None
 
-st.info("Amazon and Walmart do not have authorized inventory integrations connected. Their availability is not checked here.")
+st.subheader("Scrapely product checks")
+platform = st.selectbox("Retailer", ["forgeandfiregaming", "gamenerdz", "walmart", "target", "amazon"])
+ids_text = st.text_area("Product IDs or retailer paths (one per line)", help="Forge and Fire: product URL path; Amazon: ASIN; Walmart: item ID; Target: TCIN. Use the retailer's product identifier.")
+if st.button("Check inventory via Scrapely (uses credits)"):
+    ids = list(dict.fromkeys(x.strip() for x in ids_text.splitlines() if x.strip()))
+    key = os.environ.get("SCRAPELY_API_KEY")
+    if not key or not ids or len(ids) > 10:
+        st.warning("Configure the API key and enter 1–10 product identifiers.")
+    else:
+        try:
+            response = requests.post("https://api.scrapelyserp.com/v1/products", headers={"Authorization": "Bearer " + key}, json={"platform": platform, "marketplace": "us", "ids": ids}, timeout=120, allow_redirects=False)
+            if response.status_code != 200:
+                st.warning("Scrapely HTTP " + str(response.status_code))
+            else:
+                data = response.json()
+                rows = []
+                for item in data.get("results", []):
+                    price = item.get("price") or {}
+                    availability = item.get("availability") or {}
+                    stock = availability.get("inStock") if item.get("status") == "ok" else None
+                    rows.append({"ID": item.get("id"), "Product": item.get("title"), "Price": price.get("amount"), "Stock": "In stock" if stock is True else "Out of stock" if stock is False else "Unknown", "Availability detail": availability.get("message"), "API status": item.get("status"), "Fetched at": item.get("fetchedAt")})
+                st.dataframe(rows, hide_index=True)
+                st.caption("Credits reported: " + str(data.get("credits", "unknown")))
+        except (requests.RequestException, ValueError, TypeError):
+            st.warning("API request failed; inventory unknown.")
+st.caption("Manual product lookup only; no automatic polling. Pokémon Center paused.")
 st.caption("Public Shopify catalog endpoints may be disabled or unsupported. Catalog availability alone is not verified stock. Use the product-page check below for a fresh second signal.")
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -131,7 +150,7 @@ for name, base in STORES.items():
         st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={"Product URL": st.column_config.LinkColumn("Product link")})
 st.divider()
 st.subheader("Check an individual product right now")
-product_url = st.text_input("Paste a product link from one of the three retailers")
+product_url = st.text_input("Paste a product link from Smoke and Mirrors Hobby")
 if st.button("Check product page now"):
     from urllib.parse import urlparse
     parsed = urlparse(product_url.strip())
