@@ -1,0 +1,1 @@
+FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY main.py .\nEXPOSE 8080\nCMD ["sh", "-c", "streamlit run main.py --server.address 0.0.0.0 --server.port ${PORT:-8080} --server.headless true"]\n
