@@ -11,20 +11,23 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import BoundedSemaphore
 
 import requests
 
 API = "https://api.scrapelyserp.com/v1"
+PROVIDER_SLOTS = BoundedSemaphore(2)
 PLATFORMS = ("forgeandfiregaming", "gamenerdz", "amazon", "walmart", "target", "costco", "samsclub", "bestbuy")
 CATEGORIES = {
     "Booster boxes": r"booster (?:box|display)|36[ -]pack",
     "Elite Trainer Boxes": r"elite trainer box|\betb\b",
     "Booster bundles": r"booster bundle",
     "Collection / premium boxes": r"collection box|premium collection|\bupc\b|\b(?:ex|v) box\b",
-    "Specialty boxes": r"tin display|build (?:&|and) battle box|collector chest|poster collection|figure collection|tech sticker collection|surprise box|battle stadium",
+    "Specialty boxes": r"tin display|build (?:&|and) battle box|collector chest|poster collection|binder collection|knock ?out collection|mini tin|\bex tin\b|figure collection|tech sticker collection|surprise box|battle stadium",
 }
 QUERIES = ("Pokemon booster box", "Pokemon elite trainer box",
-           "Pokemon booster bundle", "Pokemon premium collection")
+           "Pokemon booster bundle", "Pokemon premium collection",
+           "Pokemon 30th Celebration")
 FORGE = "https://forgeandfiregaming.com"
 RETAIL_SEEDS = {
     "costco": {
@@ -159,10 +162,11 @@ def api(retailer, operation, path, *, params=None, body=None):
     status = None
     credits = balance = None
     try:
-        response = requests.request("POST" if body else "GET", API + path,
-                                    headers={"Authorization": "Bearer " + key},
-                                    params=params, json=body, timeout=(8, 45),
-                                    allow_redirects=False)
+        with PROVIDER_SLOTS:
+            response = requests.request("POST" if body else "GET", API + path,
+                                        headers={"Authorization": "Bearer " + key},
+                                        params=params, json=body, timeout=(8, 45),
+                                        allow_redirects=False)
         status = response.status_code
         credits = number(response.headers.get("X-Scrapely-Credits"))
         balance = number(response.headers.get("X-Scrapely-Balance"))
