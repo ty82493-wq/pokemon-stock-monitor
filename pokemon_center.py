@@ -6,6 +6,7 @@ import re
 import requests
 
 PRODUCTS = {
+    "10-10447-111": "Pokémon 30th Celebration Pokémon Center Elite Trainer Box",
     "10-10438-111": "Pokémon Center Delta Reign Elite Trainer Box",
     "10-10439-109": "Pokémon Delta Reign Booster Bundle",
     "10-10446-120": "Pokémon Delta Reign Booster Box",
