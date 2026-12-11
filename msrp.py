@@ -14,6 +14,18 @@ REFERENCES = {
     "delta reign elite trainer box": ("49.99", DELTA),
     "delta reign booster bundle": ("26.94", DELTA),
     "30th celebration elite trainer box": ("49.99", CELEBRATION),
+    "30th celebration poster collection": ("14.99", CELEBRATION),
+    "30th celebration knock out collection": ("9.99", CELEBRATION),
+    "30th celebration binder collection": ("31.99", CELEBRATION),
+    "30th celebration ditto premium collection": ("39.99", CELEBRATION),
+    "30th celebration ultra premium collection day": ("177.21", CELEBRATION),
+    "30th celebration ultra premium collection night": ("177.21", CELEBRATION),
+    "30th celebration figure collection mew": ("29.99", CELEBRATION),
+    "30th celebration figure collection mewtwo": ("29.99", CELEBRATION),
+    "30th celebration tin greninja ex": ("21.99", CELEBRATION),
+    "30th celebration tin sylveon ex": ("21.99", CELEBRATION),
+    "30th celebration battle deck espeon ex": ("19.99", CELEBRATION),
+    "30th celebration battle deck umbreon ex": ("19.99", CELEBRATION),
     "30th celebration booster bundle": ("26.94", CELEBRATION),
     "30th celebration greninja ex box": ("21.99", CELEBRATION),
     "30th celebration sylveon ex box": ("21.99", CELEBRATION),
@@ -36,6 +48,8 @@ def reference(title):
     title = re.sub(r"^(?:mega evolution|scarlet (?:and )?violet) ", "", title)
     title = re.sub(r"\b(?:etb|booster display)\b",
                    lambda match: {"etb": "elite trainer box", "booster display": "booster box"}[match[0]], title)
+    title = re.sub(r"^30th celebration knockout collection$",
+                   "30th celebration knock out collection", title)
     return REFERENCES.get(title)
 
 
