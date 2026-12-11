@@ -26,6 +26,7 @@ REFERENCES = {
     "30th celebration tin sylveon ex": ("21.99", CELEBRATION),
     "30th celebration battle deck espeon ex": ("19.99", CELEBRATION),
     "30th celebration battle deck umbreon ex": ("19.99", CELEBRATION),
+    "30th celebration pokemon center elite trainer box": ("59.99", "https://celadoninfo.com/us/releases"),
     "30th celebration booster bundle": ("26.94", CELEBRATION),
     "30th celebration greninja ex box": ("21.99", CELEBRATION),
     "30th celebration sylveon ex box": ("21.99", CELEBRATION),
