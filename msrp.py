@@ -8,6 +8,10 @@ DELTA = "https://www.phdgames.com/2026/08/20/pokemon-tcg-mega-evolution-delta-re
 CELEBRATION = "https://www.phdgames.com/2026/07/10/pokemon-tcg-30th-celebration/"
 PRISMATIC = "https://www.phdgames.com/2024/11/08/pokemon-tcg-scarlet-amp-violetprismatic-evolutions/"
 
+PERFECT_ORDER = "https://www.phdgames.com/2026/01/13/pokemon-tcg-perfect-order/"
+PHANTASMAL_FLAMES = "https://www.phdgames.com/2025/09/11/pokemon-tcg-phantasmal-flames/"
+PITCH_BLACK = "https://www.phdgames.com/2026/05/01/pokemon-tcg-mega-evolution-pitch-black/"
+
 # Case MSRPs are divided by the distributor's published count only for single units.
 REFERENCES = {
     "delta reign booster box": ("161.64", DELTA),
@@ -36,6 +40,14 @@ REFERENCES = {
     "30th celebration ultra premium collection 2 pack day and night bundle": ("354.42", CELEBRATION),
     "prismatic evolutions super premium collection": ("89.99", "https://www.bestbuy.com/product/a/6621081"),
     "prismatic evolutions elite trainer box": ("49.99", PRISMATIC),
+    "prismatic evolutions surprise box": ("22.99", PRISMATIC),
+    "perfect order booster box": ("161.64", PERFECT_ORDER),
+    "perfect order elite trainer box": ("49.99", PERFECT_ORDER),
+    "perfect order booster bundle": ("26.94", PERFECT_ORDER),
+    "phantasmal flames booster box": ("161.64", PHANTASMAL_FLAMES),
+    "phantasmal flames elite trainer box": ("49.99", PHANTASMAL_FLAMES),
+    "phantasmal flames booster bundle": ("26.94", PHANTASMAL_FLAMES),
+    "pitch black booster box": ("161.64", PITCH_BLACK),
 }
 
 
@@ -43,14 +55,27 @@ def reference(title):
     title = unicodedata.normalize("NFKD", title.casefold())
     title = "".join(char for char in title if not unicodedata.combining(char))
     title = re.sub(r"[^a-z0-9]+", " ", title).strip()
-    title = re.sub(r" (?:new|limit \d+|english)$", "", title)
-    title = re.sub(r" limit \d+$", "", title)
+    title = re.sub(r"(?: (?:brand new|factory sealed|new|limit \d+|english(?: version)?))+$", "", title)
     title = re.sub(r"^(?:pokemon(?: tcg| trading card game)? )", "", title)
     title = re.sub(r"^(?:mega evolution|scarlet (?:and )?violet) ", "", title)
-    title = re.sub(r"\b(?:etb|booster display)\b",
-                   lambda match: {"etb": "elite trainer box", "booster display": "booster box"}[match[0]], title)
-    title = re.sub(r"^30th celebration knockout collection$",
-                   "30th celebration knock out collection", title)
+    title = re.sub(r"^8 5 (?=prismatic evolutions\b)", "", title)
+    title = re.sub(r"\b(?:booster display(?: box)?|etb)\b",
+                   lambda match: "elite trainer box" if match[0] == "etb" else "booster box",
+                   title)
+    title = re.sub(r"^30th celebration knockout collection$", "30th celebration knock out collection", title)
+
+    # Strip a contents count only when it agrees with the referenced single unit.
+    for product_format, count in (
+        ("booster box", 36),
+        ("booster bundle", 6),
+        ("elite trainer box", 9),
+        ("surprise box", 4),
+    ):
+        suffix = f"{product_format} {count} (?:booster )?packs"
+        if re.search(rf"\b{suffix}$", title):
+            candidate = re.sub(rf"\b{suffix}$", product_format, title)
+            if "pokemon center" not in candidate and candidate in REFERENCES:
+                return REFERENCES[candidate]
     return REFERENCES.get(title)
 
 
