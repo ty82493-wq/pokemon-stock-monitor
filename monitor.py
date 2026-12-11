@@ -540,6 +540,15 @@ def run():
         cycle = 0
         while True:
             started = time.monotonic()
+            # Run at most one full catalog scan per cycle so that discovery
+            # does not occupy both provider slots during every stock check.
+            discovery = min(
+                (retailer for retailer in PLATFORMS if retailer != "costco"
+                 and started >= discovery_due[retailer]
+                 and (retailer not in pending or pending[retailer].done())),
+                key=discovery_due.get,
+                default=None,
+            )
             for retailer in (*PLATFORMS, *checks):
                 previous = pending.get(retailer)
                 if previous is not None:
@@ -551,7 +560,7 @@ def run():
                 if retailer in checks:
                     pending[retailer] = executor.submit(checks[retailer])
                 else:
-                    refresh = started >= discovery_due[retailer]
+                    refresh = retailer == discovery
                     if refresh:
                         discovery_due[retailer] = started + (1800 if retailer in PLATFORMS[:2] else 3600)
                     pending[retailer] = executor.submit(poll, retailer, refresh)
