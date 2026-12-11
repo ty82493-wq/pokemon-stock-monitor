@@ -13,7 +13,7 @@ STORES = {"Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com"}
 
 st.set_page_config(page_title="Pokémon Stock Monitor", page_icon="📦", layout="wide")
 st.title("Pokémon Stock Monitor")
-st.caption("Retailer-reported online inventory")
+st.caption("Retailer-reported online inventory · English editions")
 st.markdown("[Install the app or enable device alerts](/alerts/)")
 
 msrp_only = st.checkbox("At or below verified MSRP only", value=True,

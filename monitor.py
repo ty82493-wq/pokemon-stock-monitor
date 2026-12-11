@@ -131,7 +131,25 @@ def database():
         db.close()
 
 
+NON_ENGLISH_EDITION = re.compile(
+    r"\b(?:japanese|chinese|korean|german|french|italian|spanish|portuguese|"
+    r"thai|indonesian|vietnamese|simplified chinese|traditional chinese)\b"
+    r"|\((?:j|jp|jpn|c|cn|scn|tcn|kr|kor)\)"
+    r"|\b(?:csv\d+(?:\.\d+)?c|cbb\d+c|cs\d+[ab]c)\b"
+    r"|\b(?:eevee heroes|vstar universe|inferno x|mega brave|mega symphonia|"
+    r"clay burst|super electric breaker|aura seeker|storm emeralda|"
+    r"ninja spinner|nihil zero|gem pack|crystal gathering|terastal gathering)\b",
+    re.I,
+)
+
+
+def english_edition(title):
+    return NON_ENGLISH_EDITION.search(title) is None
+
+
 def sealed_category(title, context=""):
+    if not english_edition(title):
+        return None
     if not re.search(r"pok[eé]mon", title + " " + context, re.I):
         return None
     if re.search(r"single card|\bsingles\b|\bgraded\b|\b(?:psa|cgc|bgs)\s+\d|"
@@ -439,6 +457,8 @@ def smoke_catalog(base):
                 variant_title = variant.get("title")
                 if variant_title and variant_title != "Default Title":
                     name += " — " + str(variant_title)
+                if not english_edition(name):
+                    continue
                 handle = product.get("handle")
                 link = base.rstrip("/") + "/products/" + str(handle) if handle else base
                 rows.append({"Variant ID": variant.get("id"), "Category": category, "Product": name, "Price (USD, if store uses USD)": str(price) if price is not None else "Unknown", "Status": status, "Product URL": link})

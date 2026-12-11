@@ -16,7 +16,7 @@ from py_vapid import Vapid, VapidException
 from pywebpush import WebPushException, webpush
 from waitress import serve
 
-from monitor import database
+from monitor import database, english_edition
 from msrp import compare
 
 ALERT_TITLE = "NUKE ALERT"
@@ -140,7 +140,10 @@ def deliver():
                                 (device["last_event"],)).fetchall()
         for event in events:
             price, currency = event["price"], event["currency"]
-            qualifies = compare(event["title"], price, currency)["Price check"] == "At or below MSRP"
+            qualifies = (
+                english_edition(event["title"])
+                and compare(event["title"], price, currency)["Price check"] == "At or below MSRP"
+            )
             if qualifies:
                 try:
                     send(json.loads(device["subscription"]), {
