@@ -208,8 +208,9 @@ def results(payload):
 def discover(retailer, found, errors):
     pages = 0
     # Bound each query to control runtime and provider spend.
-    page_limit = 1 if retailer == PLATFORMS[0] else 5
-    for query in QUERIES:
+    page_limit = 1 if retailer in {"forgeandfiregaming", "samsclub"} else 5
+    queries = ("Pokemon 30th Celebration", "Pokemon trading cards") if retailer == "samsclub" else QUERIES
+    for query in queries:
         page = 1
         for _ in range(page_limit):
             try:
@@ -311,7 +312,7 @@ def poll(retailer, refresh):
     pages = verified = priced = stock_flags = quantities = 0
     errors = []
     statuses = Counter()
-    if refresh and retailer not in {'costco', 'samsclub'}:
+    if refresh and retailer != 'costco':
         pages = discover(retailer, found, errors)
         if retailer == PLATFORMS[0]:
             try:
@@ -322,7 +323,7 @@ def poll(retailer, refresh):
         domain = FORGE if retailer == PLATFORMS[0] else "https://www.gamenerdz.com"
         found.setdefault(ident, (title, f"{domain}/{ident}"))
     found.update(RETAIL_SEEDS.get(retailer, {}))
-    ids = list(RETAIL_SEEDS[retailer]) if retailer == "samsclub" else list(found)
+    ids = list(found)
     public_errors = set()
     direct_count = 0
     for start in range(0, len(ids), 20):
