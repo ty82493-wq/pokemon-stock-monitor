@@ -2,6 +2,7 @@ import datetime
 import json
 import re
 import sqlite3
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import requests
@@ -19,13 +20,21 @@ st.title("Pokémon Stock Monitor")
 st.caption("Retailer-reported online inventory · English editions")
 st.markdown("[Install the app or enable device alerts](/alerts/)")
 
-msrp_only = st.checkbox("At or below verified MSRP only", value=True,
+msrp_only = st.checkbox("At or below verified MSRP only", value=False,
                         help="Compares USD item prices before shipping and tax. Listings without a verified reference price are hidden.")
 
 MSRP_COLUMNS = {
     "MSRP": st.column_config.NumberColumn("US MSRP", format="$%.2f"),
     "MSRP source": st.column_config.LinkColumn("MSRP source", display_text="Distributor"),
 }
+
+
+def msrp_sort_key(row, price_column="Price"):
+    status = row["Price check"]
+    if status not in ("At or below MSRP", "Above MSRP"):
+        return (2, Decimal(0))
+    difference = Decimal(str(row[price_column])) - Decimal(str(row["MSRP"]))
+    return (int(status == "Above MSRP"), abs(difference))
 
 
 def eastern_time(value):
@@ -84,7 +93,7 @@ def inventory(msrp_only):
     shown = [row for row in products if (not available or row["Availability"] == "In stock")
              and (not selected or row["Retailer"] in selected)
              and (not msrp_only or row["Price check"] == "At or below MSRP")]
-    shown.sort(key=lambda row: (row["Availability"] != "In stock", row["Retailer"], row["Product"]))
+    shown.sort(key=lambda row: (*msrp_sort_key(row), row["Availability"] != "In stock"))
     links = {"URL": st.column_config.LinkColumn("Product link"), **MSRP_COLUMNS}
     if shown:
         st.dataframe(
@@ -101,7 +110,8 @@ def inventory(msrp_only):
         newest = restocks[0]["Event"]
         last_seen = st.session_state.get("last_restock_event")
         matching = [row for row in restocks if not msrp_only or row["Price check"] == "At or below MSRP"]
-        new_events = [row for row in matching if last_seen is not None and row["Event"] > last_seen]
+        new_events = [row for row in matching if last_seen is not None and row["Event"] > last_seen
+                      and row["Price check"] == "At or below MSRP"]
         if new_events:
             message = (f"{new_events[0]['Retailer']}: {new_events[0]['Product']} is back in stock."
                        if len(new_events) == 1 else f"{len(new_events)} products are back in stock.")
@@ -109,7 +119,7 @@ def inventory(msrp_only):
         st.session_state["last_restock_event"] = newest
         if matching:
             st.dataframe(
-                matching, hide_index=True, column_config={**links, "Event": None},
+                sorted(matching, key=msrp_sort_key), hide_index=True, column_config={**links, "Event": None},
                 column_order=("Retailer", "Product", "Price", "MSRP", "Currency", "Quantity",
                               "Detected", "URL", "Price check", "MSRP source"),
             )
@@ -150,7 +160,8 @@ for name, base in STORES.items():
         for row in filtered
     ]
     filtered = [row for row in filtered if not msrp_only or row["Price check"] == "At or below MSRP"]
-    filtered.sort(key=lambda row: row["Status"] != "Retailer reports available")
+    filtered.sort(key=lambda row: (*msrp_sort_key(row, "Price (USD, if store uses USD)"),
+                                   row["Status"] != "Retailer reports available"))
     if not rows:
         st.info("No matching sealed box products in the scanned catalog pages (up to 2,500 entries). This is not proof of no stock.")
     elif not filtered:
