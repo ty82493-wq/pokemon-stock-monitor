@@ -2,12 +2,15 @@ import datetime
 import json
 import re
 import sqlite3
+from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
 
 from msrp import compare
 from monitor import CATEGORIES as SEALED_TYPES, database, sealed_category, smoke_catalog
+
+EASTERN = ZoneInfo("America/New_York")
 
 STORES = {"Smoke and Mirrors Hobby": "https://www.smokeandmirrorshobby.com"}
 
@@ -23,6 +26,15 @@ MSRP_COLUMNS = {
     "MSRP": st.column_config.NumberColumn("US MSRP", format="$%.2f"),
     "MSRP source": st.column_config.LinkColumn("MSRP source", display_text="Distributor"),
 }
+
+
+def eastern_time(value):
+    if not value:
+        return value
+    timestamp = datetime.datetime.fromisoformat(value.removesuffix(" UTC"))
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
+    return timestamp.astimezone(EASTERN).strftime("%Y-%m-%d %I:%M:%S %p %Z")
 
 
 @st.fragment(run_every="30s")
@@ -57,6 +69,12 @@ def inventory(msrp_only):
 
     products = [row for row in products if sealed_category(row["Product"], row.pop("ID"))]
     restocks = [row for row in restocks if sealed_category(row["Product"], row.pop("ID"))]
+    for row in products:
+        row["Checked"] = eastern_time(row["Checked"])
+    for row in restocks:
+        row["Detected"] = eastern_time(row["Detected"])
+    for row in checks:
+        row["checked_at"] = eastern_time(row["checked_at"])
     for row in products + restocks:
         row.update(compare(row["Product"], row["Price"], row["Currency"]))
 
@@ -122,7 +140,7 @@ only_available = st.checkbox("Show retailer-reported available only", value=Fals
 for name, base in STORES.items():
     st.subheader(name)
     rows, error, checked = check_store(base)
-    st.caption("Last checked: " + checked + " · Source: public /products.json catalog (not checkout-confirmed)")
+    st.caption("Last checked: " + eastern_time(checked) + " · Source: public /products.json catalog (not checkout-confirmed)")
     if error:
         st.warning(error)
         continue
@@ -186,7 +204,7 @@ if st.button("Check product page now"):
                 st.warning("Conflicting availability signals on the product page; status UNKNOWN.")
             else:
                 st.info("No machine-readable availability found on the product page; status UNKNOWN.")
-            st.caption("Fresh page request at " + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") + ". Product page and catalog may share the same inventory backend; this is not independent physical-stock verification.")
+            st.caption("Fresh page request at " + eastern_time(datetime.datetime.now(datetime.timezone.utc).isoformat()) + ". Product page and catalog may share the same inventory backend; this is not independent physical-stock verification.")
         except requests.RequestException:
             st.warning("Product page check failed; stock UNKNOWN.")
 st.divider()
