@@ -69,7 +69,12 @@ def inventory(msrp_only):
     shown.sort(key=lambda row: (row["Availability"] != "In stock", row["Retailer"], row["Product"]))
     links = {"URL": st.column_config.LinkColumn("Product link"), **MSRP_COLUMNS}
     if shown:
-        st.dataframe(shown, hide_index=True, column_config=links)
+        st.dataframe(
+            shown, hide_index=True, column_config=links,
+            column_order=("Retailer", "Product", "Category", "Price", "MSRP", "Currency",
+                          "Availability", "Quantity", "Checked", "API status", "URL",
+                          "Price check", "MSRP source"),
+        )
     else:
         st.info("No listings match your filters.")
 
@@ -85,7 +90,11 @@ def inventory(msrp_only):
             st.toast(message, icon="📦")
         st.session_state["last_restock_event"] = newest
         if matching:
-            st.dataframe(matching, hide_index=True, column_config={**links, "Event": None})
+            st.dataframe(
+                matching, hide_index=True, column_config={**links, "Event": None},
+                column_order=("Retailer", "Product", "Price", "MSRP", "Currency", "Quantity",
+                              "Detected", "URL", "Price check", "MSRP source"),
+            )
         else:
             st.info("No restocks match the MSRP filter.")
     else:
@@ -129,7 +138,13 @@ for name, base in STORES.items():
     elif not filtered:
         st.info("No listings match your filters in the checked catalog.")
     else:
-        st.dataframe(filtered, hide_index=True, use_container_width=True, column_config={**MSRP_COLUMNS, "Variant ID": None, "Product URL": st.column_config.LinkColumn("Product link")})
+        st.dataframe(
+            filtered, hide_index=True, use_container_width=True,
+            column_config={**MSRP_COLUMNS, "Variant ID": None,
+                           "Product URL": st.column_config.LinkColumn("Product link")},
+            column_order=("Category", "Product", "Price (USD, if store uses USD)", "MSRP",
+                          "Status", "Product URL", "Price check", "MSRP source"),
+        )
 st.divider()
 st.subheader("Check an individual product right now")
 product_url = st.text_input("Paste a product link from Smoke and Mirrors Hobby")
